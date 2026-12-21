@@ -16,13 +16,18 @@ import {
   Image as ImageIcon,
   Loader2,
   MessageSquare,
+  Scissors,
   Search,
   Sparkles,
   Tag,
+  Target,
   Trash2,
   TrendingUp,
-  X,
 } from "lucide-react";
+import CompetitorGapPanel from "@/components/CompetitorGapPanel";
+import ShortsClipperPanel from "@/components/ShortsClipperPanel";
+import ThumbnailAuditModal from "@/components/ThumbnailAuditModal";
+import VideoGrowthTools from "@/components/VideoGrowthTools";
 import type {
   ChannelAuditRow,
   TagScoreItem,
@@ -50,6 +55,8 @@ function formatDuration(sec: number): string {
 const PAGE_SIZE = 25;
 
 export default function AnalyticsView() {
+  const [analyticsTab, setAnalyticsTab] = useState<"audit" | "competitors" | "clipper">("audit");
+  const [clipperUrl, setClipperUrl] = useState("");
   const [scanMode, setScanMode] = useState<"channel" | "video">("channel");
   const [channelUrl, setChannelUrl] = useState("");
   const [limit, setLimit] = useState(12);
@@ -301,8 +308,84 @@ export default function AnalyticsView() {
     return { avgSeo, missingTags, avgOldTagScore, totalIssues };
   }, [activeAudit]);
 
+  const suggestedCompetitorKeywords = useMemo(() => {
+    if (!activeAudit) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (raw: string) => {
+      const clean = raw.trim();
+      if (clean.length < 3 || clean.length > 48) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(clean);
+    };
+    for (const v of activeAudit.videos.slice(0, 10)) {
+      for (const t of v.generatedTags.slice(0, 2)) add(t);
+      const firstSeg = v.title.split(/[|•·—–]/)[0]?.trim() || "";
+      if (firstSeg) add(firstSeg);
+    }
+    return out.slice(0, 8);
+  }, [activeAudit]);
+
+  const clipperRecentVideos = useMemo(
+    () =>
+      (activeAudit?.videos ?? []).slice(0, 6).map((v) => ({
+        title: v.title,
+        videoUrl: v.videoUrl,
+      })),
+    [activeAudit]
+  );
+
   return (
     <div className="space-y-6">
+      {/* Top Workspace Tabs */}
+      <div className="studio-card inline-flex flex-wrap gap-1.5 rounded-2xl border p-1.5">
+        <button
+          type="button"
+          onClick={() => setAnalyticsTab("audit")}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            analyticsTab === "audit" ? "bg-red-600 text-white shadow-sm" : "studio-muted hover:opacity-80"
+          }`}
+        >
+          <BarChart3 className="h-3.5 w-3.5" />
+          Channel Audit
+        </button>
+        <button
+          type="button"
+          onClick={() => setAnalyticsTab("competitors")}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            analyticsTab === "competitors" ? "bg-red-600 text-white shadow-sm" : "studio-muted hover:opacity-80"
+          }`}
+        >
+          <Target className="h-3.5 w-3.5" />
+          Competitor Gap Finder
+        </button>
+        <button
+          type="button"
+          onClick={() => setAnalyticsTab("clipper")}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            analyticsTab === "clipper" ? "bg-red-600 text-white shadow-sm" : "studio-muted hover:opacity-80"
+          }`}
+        >
+          <Scissors className="h-3.5 w-3.5" />
+          Shorts Clipper (9:16)
+        </button>
+      </div>
+
+      {analyticsTab === "competitors" && (
+        <CompetitorGapPanel suggestedKeywords={suggestedCompetitorKeywords} />
+      )}
+
+      {analyticsTab === "clipper" && (
+        <ShortsClipperPanel
+          initialUrl={clipperUrl}
+          recentVideos={clipperRecentVideos}
+        />
+      )}
+
+      {analyticsTab === "audit" && (
+        <>
       {/* Channel / Single Video Scan Form */}
       <Card>
         <CardHeader className="pb-4">
@@ -1016,6 +1099,14 @@ export default function AnalyticsView() {
                             })()}
                           </div>
                         )}
+
+                        <VideoGrowthTools
+                          video={video}
+                          onSendToClipper={(url) => {
+                            setClipperUrl(url);
+                            setAnalyticsTab("clipper");
+                          }}
+                        />
                       </div>
                     </div>
                   </CardContent>
@@ -1059,56 +1150,14 @@ export default function AnalyticsView() {
           )}
         </>
       )}
-      {/* HD Thumbnail Preview & Download Modal */}
+        </>
+      )}
+      {/* HD Thumbnail Audit & Competitor Comparison Modal */}
       {thumbPreviewVideo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="studio-card relative w-full max-w-2xl rounded-3xl border p-6 shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setThumbPreviewVideo(null)}
-              className="studio-subcard studio-muted absolute right-4 top-4 rounded-full border p-1.5 hover:opacity-80"
-              aria-label="Close thumbnail preview"
-            >
-              <X className="h-4 w-4" />
-            </button>
-
-            <h3 className="studio-text pr-8 text-base font-bold">
-              HD Thumbnail Preview
-            </h3>
-            <p className="studio-muted mt-0.5 truncate text-xs">
-              {thumbPreviewVideo.title}
-            </p>
-
-            <div className="mt-4 overflow-hidden rounded-2xl border bg-black">
-              <img
-                src={`https://i.ytimg.com/vi/${thumbPreviewVideo.youtubeVideoId}/maxresdefault.jpg`}
-                onError={(e) => {
-                  if (thumbPreviewVideo.thumbnailUrl) {
-                    e.currentTarget.src = thumbPreviewVideo.thumbnailUrl;
-                  }
-                }}
-                alt={thumbPreviewVideo.title}
-                className="w-full object-cover"
-              />
-            </div>
-
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-              <span className="studio-subtle text-xs">
-                1280×720 HD YouTube Feed Preview
-              </span>
-              <a
-                href={`https://i.ytimg.com/vi/${thumbPreviewVideo.youtubeVideoId}/maxresdefault.jpg`}
-                download={`thumb-${thumbPreviewVideo.youtubeVideoId}.jpg`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Open / Download HD Thumbnail
-              </a>
-            </div>
-          </div>
-        </div>
+        <ThumbnailAuditModal
+          video={thumbPreviewVideo}
+          onClose={() => setThumbPreviewVideo(null)}
+        />
       )}
     </div>
   );

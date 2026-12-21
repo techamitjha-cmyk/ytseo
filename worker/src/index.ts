@@ -1,6 +1,11 @@
 import "dotenv/config";
 import express, { NextFunction, Request, Response } from "express";
-import { generateTagsForVideo, scanYoutubeChannel } from "./analytics";
+import {
+  analyzeCompetitorKeyword,
+  generateTagsForVideo,
+  scanYoutubeChannel,
+} from "./analytics";
+import { clipYoutubeShort, detectBestShortSegments } from "./shorts-clipper";
 import {
   generateWithAceStepCloud,
   getAudioStudioCapabilities,
@@ -154,6 +159,62 @@ app.post("/analytics/suggest-tags", requireAuth, async (req: Request, res: Respo
     res.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to generate tags";
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post("/analytics/competitors", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const keyword = String(req.body?.keyword || "");
+    const limit = req.body?.limit !== undefined ? Number(req.body.limit) : 10;
+    const ownTexts = Array.isArray(req.body?.ownTexts)
+      ? req.body.ownTexts.map((t: unknown) => String(t)).slice(0, 200)
+      : [];
+    const result = await analyzeCompetitorKeyword(keyword, limit, ownTexts);
+    res.json(result);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Competitor keyword analysis failed";
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post("/shorts/detect", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const videoUrl = String(req.body?.videoUrl || "");
+    const targetDurationSec =
+      req.body?.targetDurationSec !== undefined
+        ? Number(req.body.targetDurationSec)
+        : 30;
+    const result = await detectBestShortSegments({ videoUrl, targetDurationSec });
+    res.json(result);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to detect Short highlights";
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post("/shorts/clip", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const videoUrl = String(req.body?.videoUrl || "");
+    const startSec = Number(req.body?.startSec ?? 0);
+    const durationSec = Number(req.body?.durationSec ?? 30);
+    const captionText =
+      typeof req.body?.captionText === "string" ? req.body.captionText : undefined;
+    const result = await clipYoutubeShort({
+      videoUrl,
+      startSec,
+      durationSec,
+      captionText,
+    });
+
+    res.setHeader("Content-Type", result.mimeType);
+    res.setHeader("Content-Disposition", `attachment; filename="${result.fileName}"`);
+    res.setHeader("X-Short-Duration-Sec", String(result.durationSec));
+    res.send(result.buffer);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to clip vertical Short";
     res.status(400).json({ error: message });
   }
 });

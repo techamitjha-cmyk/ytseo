@@ -23,6 +23,10 @@ import {
   FREE_TRIAL_DURATION_HOURS,
   type YoutubePreview,
 } from "@/components/types";
+import {
+  LIVE_SEO_PRESET_STORAGE_KEY,
+  type PendingLiveSeoPreset,
+} from "@/lib/seo-helpers";
 
 const QUALITY_OPTIONS: {
   value: "480p" | "720p" | "1080p";
@@ -102,6 +106,22 @@ export default function LiveStreamView({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [clonedFromTitle, setClonedFromTitle] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(LIVE_SEO_PRESET_STORAGE_KEY);
+      if (!raw) return;
+      window.localStorage.removeItem(LIVE_SEO_PRESET_STORAGE_KEY);
+      const preset = JSON.parse(raw) as PendingLiveSeoPreset;
+      if (preset.youtubeUrl) setYoutubeUrl(preset.youtubeUrl);
+      if (preset.title) setTitle(preset.title);
+      if (preset.tickerText) setTickerText(preset.tickerText);
+      if (typeof preset.loop === "boolean") setLoop(preset.loop);
+      setClonedFromTitle(preset.title || "Live SEO Preset");
+    } catch {
+      // Ignore invalid preset payload
+    }
+  }, []);
 
   useEffect(() => {
     if (!duplicatePreset) return;

@@ -228,6 +228,80 @@ async function main() {
     /Select at least/
   );
 
+  // 14. Competitor keyword gap analysis computes averages, patterns, and flags missing keywords
+  const { computeCompetitorInsights } = await import("../src/analytics");
+  const compResult = computeCompetitorInsights(
+    "Shiva Stotram",
+    [
+      {
+        youtubeVideoId: "c1",
+        videoUrl: "https://www.youtube.com/watch?v=c1",
+        title: "श्री शिवाष्टकम् स्तोत्रम् | Powerful Shiva Stotram 108 Times LIVE",
+        channelName: "Devotional A",
+        views: 100000,
+        likes: 2000,
+        durationSeconds: 1800,
+        publishedAt: "2026-01-01",
+        viewsPerDay: 500,
+        tags: ["shiva stotram", "shiv tandav", "mahadev mantra"],
+      },
+      {
+        youtubeVideoId: "c2",
+        videoUrl: "https://www.youtube.com/watch?v=c2",
+        title: "Powerful Shiva Stotram | Shiv Tandav Stotram | 24/7 Nonstop",
+        channelName: "Devotional B",
+        views: 200000,
+        likes: 4000,
+        durationSeconds: 3600,
+        publishedAt: "2026-06-01",
+        viewsPerDay: 1000,
+        tags: ["shiva stotram", "shiv tandav", "bholenath bhajan"],
+      },
+    ],
+    ["Shiva Stotram Morning Chant"]
+  );
+  assert.equal(compResult.summary.avgViews, 150000);
+  assert.equal(compResult.summary.avgDurationSec, 2700);
+  assert.equal(compResult.summary.medianViewsPerDay, 750);
+  assert.ok(compResult.summary.patterns.some((p) => p.label.includes("Pipe-separated") && p.count === 2));
+  assert.ok(compResult.keywordGaps.some((g) => g.keyword.toLowerCase().includes("shiv tandav")));
+
+  // 15. Shorts auto-detect picks top non-overlapping heatmap peaks & generates Short SEO pack
+  const {
+    buildFallbackShortSegments,
+    buildShortMetadata,
+    pickBestHeatmapSegments,
+  } = await import("../src/shorts-clipper");
+  const hmSegments = pickBestHeatmapSegments(
+    [
+      { start_time: 0, end_time: 60, value: 0.2 },
+      { start_time: 60, end_time: 120, value: 0.95 },
+      { start_time: 120, end_time: 180, value: 0.4 },
+      { start_time: 180, end_time: 240, value: 0.88 },
+      { start_time: 240, end_time: 300, value: 0.15 },
+      { start_time: 300, end_time: 360, value: 0.72 },
+    ],
+    360,
+    30,
+    3
+  );
+  assert.equal(hmSegments.length, 3);
+  assert.equal(hmSegments[0].source, "heatmap");
+  assert.ok(hmSegments[0].startSec >= 60 && hmSegments[0].startSec <= 120);
+
+  const fallbackSegs = buildFallbackShortSegments(600, 30);
+  assert.equal(fallbackSegs.length, 3);
+  assert.ok(fallbackSegs.every((s) => s.durationSec === 30 && s.endSec <= 600));
+
+  const shortSeo = buildShortMetadata({
+    videoTitle: "श्री शिवाष्टकम् स्तोत्रम् | Powerful Shiva Stotram",
+    videoUrl: "https://www.youtube.com/watch?v=abc123",
+    tags: ["shiva stotram", "mahadev mantra"],
+  });
+  assert.ok(shortSeo.title.includes("#Shorts") && shortSeo.title.length <= 70);
+  assert.ok(shortSeo.description.includes("https://www.youtube.com/watch?v=abc123"));
+  assert.ok(shortSeo.hashtags.includes("#Shorts"));
+
   console.log("WORKER_UNIT_TESTS_PASSED");
 }
 

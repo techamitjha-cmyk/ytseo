@@ -205,3 +205,130 @@ export async function updateYtDlpOnWorker(): Promise<{ ok: boolean; output: stri
     65000
   );
 }
+
+export interface CompetitorVideoItem {
+  youtubeVideoId: string;
+  videoUrl: string;
+  title: string;
+  channelName: string;
+  views: number;
+  likes: number;
+  durationSeconds: number;
+  publishedAt: string | null;
+  viewsPerDay: number;
+  tags: string[];
+}
+
+export interface CompetitorKeywordItem {
+  keyword: string;
+  count: number;
+  avgViews: number;
+  inOwnChannel: boolean;
+}
+
+export interface CompetitorAnalysisResult {
+  keyword: string;
+  videos: CompetitorVideoItem[];
+  summary: {
+    avgViews: number;
+    avgDurationSec: number;
+    avgTitleLength: number;
+    medianViewsPerDay: number;
+    patterns: Array<{ label: string; count: number; pct: number }>;
+  };
+  topKeywords: CompetitorKeywordItem[];
+  keywordGaps: CompetitorKeywordItem[];
+}
+
+export async function analyzeCompetitorsOnWorker(payload: {
+  keyword: string;
+  limit?: number;
+  ownTexts?: string[];
+}): Promise<CompetitorAnalysisResult> {
+  return workerFetch<CompetitorAnalysisResult>(
+    "/analytics/competitors",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    110_000
+  );
+}
+
+export interface DetectedShortSegment {
+  id: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  score: number;
+  source: "heatmap" | "smart_structure";
+  label: string;
+  reason: string;
+}
+
+export interface ShortSeoPack {
+  title: string;
+  description: string;
+  hashtags: string[];
+  relatedVideoTip: string;
+}
+
+export interface DetectShortSegmentsResult {
+  videoId: string;
+  videoUrl: string;
+  videoTitle: string;
+  durationSeconds: number;
+  hasHeatmap: boolean;
+  segments: DetectedShortSegment[];
+  seoPack: ShortSeoPack;
+}
+
+export async function detectShortSegmentsOnWorker(payload: {
+  videoUrl: string;
+  targetDurationSec?: number;
+}): Promise<DetectShortSegmentsResult> {
+  return workerFetch<DetectShortSegmentsResult>(
+    "/shorts/detect",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    75_000
+  );
+}
+
+export async function clipShortOnWorker(payload: {
+  videoUrl: string;
+  startSec: number;
+  durationSec: number;
+  captionText?: string;
+}): Promise<{
+  buffer: ArrayBuffer;
+  contentType: string;
+  contentDisposition: string;
+  durationSec: string | null;
+}> {
+  const res = await fetch(`${WORKER_URL}/shorts/clip`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-worker-secret": WORKER_SECRET,
+    },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+    signal: AbortSignal.timeout(300_000),
+  });
+
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errJson.error || `Worker returned ${res.status}`);
+  }
+
+  return {
+    buffer: await res.arrayBuffer(),
+    contentType: res.headers.get("content-type") || "video/mp4",
+    contentDisposition:
+      res.headers.get("content-disposition") || 'attachment; filename="youtube-short.mp4"',
+    durationSec: res.headers.get("x-short-duration-sec"),
+  };
+}

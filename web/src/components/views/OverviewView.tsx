@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { ArrowRight, BarChart3, Sparkles } from "lucide-react";
 import AudioStudioPanel from "@/components/AudioStudioPanel";
 import { BroadcastJobList } from "@/components/BroadcastPanels";
+import ChannelSeoOverviewPanel from "@/components/ChannelSeoOverviewPanel";
 import { useStudio } from "@/components/StudioContext";
 
 export default function OverviewView() {
@@ -139,6 +140,8 @@ export default function OverviewView() {
           <BroadcastJobList items={streams.slice(0, 5)} />
         </div>
       )}
+
+      <ChannelSeoOverviewPanel />
 
       <AudioStudioPanel />
     </div>

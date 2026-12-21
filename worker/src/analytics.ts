@@ -1472,3 +1472,253 @@ export async function generateTagsForVideo(input: {
     suggestedDescription,
   };
 }
+
+export interface CompetitorVideoItem {
+  youtubeVideoId: string;
+  videoUrl: string;
+  title: string;
+  channelName: string;
+  views: number;
+  likes: number;
+  durationSeconds: number;
+  publishedAt: string | null;
+  viewsPerDay: number;
+  tags: string[];
+}
+
+export interface CompetitorKeywordItem {
+  keyword: string;
+  count: number;
+  avgViews: number;
+  inOwnChannel: boolean;
+}
+
+export interface CompetitorAnalysisResult {
+  keyword: string;
+  videos: CompetitorVideoItem[];
+  summary: {
+    avgViews: number;
+    avgDurationSec: number;
+    avgTitleLength: number;
+    medianViewsPerDay: number;
+    patterns: Array<{ label: string; count: number; pct: number }>;
+  };
+  topKeywords: CompetitorKeywordItem[];
+  keywordGaps: CompetitorKeywordItem[];
+}
+
+function parseYtdlpDate(raw?: string | null): string | null {
+  if (!raw || !/^\d{8}$/.test(raw)) return null;
+  return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
+}
+
+function computeViewsPerDay(views: number, publishedAt: string | null): number {
+  if (!views || views <= 0) return 0;
+  if (!publishedAt) return Math.round(views / 365);
+  const ts = Date.parse(publishedAt);
+  if (!Number.isFinite(ts)) return Math.round(views / 365);
+  const ageDays = Math.max(1, (Date.now() - ts) / (1000 * 60 * 60 * 24));
+  return Math.round(views / ageDays);
+}
+
+export function computeCompetitorInsights(
+  keyword: string,
+  videos: CompetitorVideoItem[],
+  ownTexts: string[] = []
+): CompetitorAnalysisResult {
+  const count = videos.length;
+  const avgViews =
+    count > 0 ? Math.round(videos.reduce((acc, v) => acc + v.views, 0) / count) : 0;
+  const avgDurationSec =
+    count > 0
+      ? Math.round(videos.reduce((acc, v) => acc + v.durationSeconds, 0) / count)
+      : 0;
+  const avgTitleLength =
+    count > 0
+      ? Math.round(videos.reduce((acc, v) => acc + v.title.length, 0) / count)
+      : 0;
+
+  const sortedVpd = videos.map((v) => v.viewsPerDay).sort((a, b) => a - b);
+  const medianViewsPerDay =
+    count > 0
+      ? count % 2 === 1
+        ? sortedVpd[Math.floor(count / 2)]
+        : Math.round((sortedVpd[count / 2 - 1] + sortedVpd[count / 2]) / 2)
+      : 0;
+
+  const patternDefs: Array<{ label: string; test: (t: string) => boolean }> = [
+    { label: "Pipe-separated (|)", test: (t) => t.includes("|") },
+    { label: "Includes numbers (e.g. 108, 24/7)", test: (t) => /\d/.test(t) },
+    { label: "Bilingual (Hindi/Sanskrit + English)", test: (t) => /[^\x00-\x7F]/.test(t) && /[a-zA-Z]{2,}/.test(t) },
+    { label: "Mentions LIVE / Nonstop", test: (t) => /\b(live|nonstop|non-stop|24\/7)\b/i.test(t) },
+    { label: "Short mobile-ready (≤ 60 chars)", test: (t) => t.length <= 60 },
+    { label: "Long keyword-packed (> 80 chars)", test: (t) => t.length > 80 },
+  ];
+
+  const patterns = patternDefs.map((p) => {
+    const matched = videos.filter((v) => p.test(v.title)).length;
+    return {
+      label: p.label,
+      count: matched,
+      pct: count > 0 ? Math.round((matched / count) * 100) : 0,
+    };
+  });
+
+  // Build own-channel phrase/word pool for gap detection
+  const ownCorpus = cleanSearchText(ownTexts.join(" "));
+  const ownWords = new Set(
+    ownCorpus.split(" ").filter((w) => isSubstantiveTopicWord(w))
+  );
+
+  // Extract 1-word tags, 2-3 word title phrases, and substantive tokens across competitors
+  const stats = new Map<string, { display: string; videoIds: Set<string>; viewsSum: number }>();
+  const register = (raw: string, video: CompetitorVideoItem) => {
+    const norm = cleanSearchText(raw);
+    if (!norm || norm.length < 3 || norm.length > 48) return;
+    const words = norm.split(" ").filter(Boolean);
+    if (words.length === 1 && !isSubstantiveTopicWord(words[0])) return;
+    if (words.length > 4) return;
+    if (!words.some((w) => isSubstantiveTopicWord(w))) return;
+
+    const existing = stats.get(norm);
+    if (!existing) {
+      stats.set(norm, {
+        display: raw.trim().replace(/\s+/g, " "),
+        videoIds: new Set([video.youtubeVideoId]),
+        viewsSum: video.views,
+      });
+    } else if (!existing.videoIds.has(video.youtubeVideoId)) {
+      existing.videoIds.add(video.youtubeVideoId);
+      existing.viewsSum += video.views;
+    }
+  };
+
+  for (const v of videos) {
+    for (const tag of v.tags.slice(0, 25)) {
+      register(tag, v);
+    }
+    const segs = v.title
+      .split(/[|•·—–\-]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 3 && s.length <= 42);
+    for (const seg of segs) {
+      register(seg, v);
+    }
+    const titleWords = cleanSearchText(v.title)
+      .split(" ")
+      .filter((w) => isSubstantiveTopicWord(w));
+    for (let i = 0; i < titleWords.length; i++) {
+      register(titleWords[i], v);
+      if (i + 1 < titleWords.length) {
+        register(`${titleWords[i]} ${titleWords[i + 1]}`, v);
+      }
+    }
+  }
+
+  const queryNorm = cleanSearchText(keyword);
+  const scored: CompetitorKeywordItem[] = Array.from(stats.entries())
+    .map(([norm, item]) => {
+      const c = item.videoIds.size;
+      const tokens = norm.split(" ").filter((w) => isSubstantiveTopicWord(w));
+      const inOwnChannel =
+        ownCorpus.length > 0 &&
+        (ownCorpus.includes(norm) ||
+          (tokens.length > 0 && tokens.every((t) => hasMatchingWord(t, ownWords))));
+      return {
+        keyword: item.display,
+        count: c,
+        avgViews: Math.round(item.viewsSum / c),
+        inOwnChannel,
+        _norm: norm,
+      };
+    })
+    .filter((item) => item.count >= 2 && item._norm !== queryNorm)
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return b.avgViews - a.avgViews;
+    })
+    .slice(0, 24)
+    .map(({ _norm: _ignored, ...rest }) => rest);
+
+  const keywordGaps = scored.filter((item) => !item.inOwnChannel).slice(0, 14);
+
+  return {
+    keyword: keyword.trim(),
+    videos,
+    summary: {
+      avgViews,
+      avgDurationSec,
+      avgTitleLength,
+      medianViewsPerDay,
+      patterns,
+    },
+    topKeywords: scored,
+    keywordGaps,
+  };
+}
+
+interface RawYtDlpSearchEntry {
+  id?: string;
+  webpage_url?: string;
+  url?: string;
+  title?: string;
+  channel?: string;
+  uploader?: string;
+  view_count?: number;
+  like_count?: number;
+  duration?: number;
+  upload_date?: string;
+  tags?: string[];
+}
+
+export async function analyzeCompetitorKeyword(
+  rawKeyword: string,
+  limit = 10,
+  ownTexts: string[] = []
+): Promise<CompetitorAnalysisResult> {
+  const keyword = rawKeyword.trim().slice(0, 120);
+  if (keyword.length < 2) {
+    throw new Error("Enter a keyword or topic (at least 2 characters).");
+  }
+  const safeLimit = Math.max(5, Math.min(15, Math.round(limit)));
+
+  const raw = await runYtDlpJson<{ entries?: RawYtDlpSearchEntry[] }>(
+    [
+      "--dump-single-json",
+      "--skip-download",
+      "--no-warnings",
+      "--no-playlist",
+      "--ignore-errors",
+      `ytsearch${safeLimit}:${keyword}`,
+    ],
+    90_000
+  );
+
+  const entries = Array.isArray(raw.entries) ? raw.entries : [];
+  const videos: CompetitorVideoItem[] = entries
+    .filter((e) => e && e.id && e.title)
+    .slice(0, safeLimit)
+    .map((e) => {
+      const views = Number(e.view_count) || 0;
+      const publishedAt = parseYtdlpDate(e.upload_date);
+      const id = String(e.id);
+      return {
+        youtubeVideoId: id,
+        videoUrl: e.webpage_url || `https://www.youtube.com/watch?v=${id}`,
+        title: String(e.title || "").trim(),
+        channelName: String(e.channel || e.uploader || "Unknown channel").trim(),
+        views,
+        likes: Number(e.like_count) || 0,
+        durationSeconds: Math.round(Number(e.duration) || 0),
+        publishedAt,
+        viewsPerDay: computeViewsPerDay(views, publishedAt),
+        tags: Array.isArray(e.tags) ? e.tags.map((t) => String(t)) : [],
+      };
+    });
+
+  if (videos.length === 0) {
+    throw new Error("No YouTube results found for that keyword.");
+  }
+
+  return computeCompetitorInsights(keyword, videos, ownTexts);
+}
