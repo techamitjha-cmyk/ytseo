@@ -1,0 +1,188 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum StreamStatus {
+  IDLE
+  SCHEDULED
+  PREPARING
+  DOWNLOADING
+  LIVE
+  STOPPING
+  STOPPED
+  ERROR
+}
+
+enum UserRole {
+  ADMIN
+  USER
+}
+
+enum AuditStatus {
+  SCANNING
+  COMPLETED
+  ERROR
+}
+
+model User {
+  id               String                @id @default(uuid())
+  name             String
+  email            String                @unique
+  mobile           String?
+  role             UserRole              @default(USER)
+  isActive         Boolean               @default(true) @map("is_active")
+  maxStreams       Int                   @default(3) @map("max_streams")
+  allowedPages     String[]              @default(["overview", "analytics", "profile"]) @map("allowed_pages")
+  planTier         String                @default("FREE") @map("plan_tier")
+  planBillingCycle String?               @map("plan_billing_cycle")
+  planExpiresAt    DateTime?             @map("plan_expires_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
+  streamJobs       StreamJob[]
+  channelAudits    ChannelAudit[]
+  payments         SubscriptionPayment[]
+
+  @@map("users")
+}
+
+model SubscriptionPayment {
+  id             String    @id @default(uuid())
+  userId         String    @map("user_id")
+  planTier       String    @map("plan_tier")
+  billingCycle   String    @map("billing_cycle")
+  amountInr      Int       @map("amount_inr")
+  paymentMethod  String    @map("payment_method")
+  transactionRef String    @map("transaction_ref")
+  status         String    @default("PENDING")
+  notes          String?
+  reviewedAt     DateTime? @map("reviewed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@map("subscription_payments")
+}
+
+model EmailOtp {
+  id         String    @id @default(uuid())
+  email      String
+  name       String?
+  mobile     String?
+  codeHash   String    @map("code_hash")
+  purpose    String    @default("LOGIN")
+  expiresAt  DateTime  @map("expires_at")
+  consumedAt DateTime? @map("consumed_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([email, createdAt])
+  @@map("email_otps")
+}
+
+model StreamJob {
+  id                 String       @id @default(uuid())
+  userId             String?      @map("user_id")
+  title              String
+  youtubeUrl         String       @map("youtube_url")
+  youtubeUrls        String[]     @default([]) @map("youtube_urls")
+  youtubeVideoId     String       @map("youtube_video_id")
+  thumbnailUrl       String?      @map("thumbnail_url")
+  rtmpUrl            String       @default("rtmp://a.rtmp.youtube.com/live2") @map("rtmp_url")
+  streamKeyEncrypted String       @map("stream_key_encrypted")
+  streamKeyLast4     String       @map("stream_key_last4")
+  destinationsJson   Json?        @map("destinations_json")
+  loop               Boolean      @default(true)
+  resolution         String       @default("720p")
+  bitrateKbps        Int          @default(3000) @map("bitrate_kbps")
+  durationHours      Float?       @map("duration_hours")
+  scheduledStartAt   DateTime?    @map("scheduled_start_at")
+  scheduledEndAt     DateTime?    @map("scheduled_end_at")
+  watermarkData      String?      @map("watermark_data")
+  watermarkPos       String       @default("top-right") @map("watermark_pos")
+  tickerText         String?      @map("ticker_text")
+  tickerColor        String       @default("#dc2626") @map("ticker_color")
+  tickerSpeed        Int          @default(90) @map("ticker_speed")
+  tickerLive         Boolean      @default(false) @map("ticker_live")
+  status             StreamStatus @default(IDLE)
+  workerPid          Int?         @map("worker_pid")
+  errorMessage       String?      @map("error_message")
+  startedAt          DateTime?    @map("started_at")
+  endedAt            DateTime?    @map("ended_at")
+  createdAt          DateTime     @default(now()) @map("created_at")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
+  user               User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  logs               StreamLog[]
+
+  @@index([status])
+  @@index([status, scheduledStartAt])
+  @@index([userId])
+  @@map("stream_jobs")
+}
+
+model StreamLog {
+  id          Int       @id @default(autoincrement())
+  streamJobId String    @map("stream_job_id")
+  level       String    @default("info")
+  message     String
+  createdAt   DateTime  @default(now()) @map("created_at")
+  streamJob   StreamJob @relation(fields: [streamJobId], references: [id], onDelete: Cascade)
+
+  @@index([streamJobId, createdAt])
+  @@map("stream_logs")
+}
+
+model ChannelAudit {
+  id            String       @id @default(uuid())
+  userId        String       @map("user_id")
+  channelUrl    String       @map("channel_url")
+  channelName   String?      @map("channel_name")
+  channelHandle String?      @map("channel_handle")
+  channelAvatar String?      @map("channel_avatar")
+  videoCount    Int          @default(0) @map("video_count")
+  status        AuditStatus  @default(SCANNING)
+  errorMessage  String?      @map("error_message")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  videos        VideoAudit[]
+
+  @@index([userId, createdAt])
+  @@map("channel_audits")
+}
+
+model VideoAudit {
+  id              String       @id @default(uuid())
+  channelAuditId  String       @map("channel_audit_id")
+  youtubeVideoId  String       @map("youtube_video_id")
+  videoUrl        String       @map("video_url")
+  title           String
+  description     String       @default("")
+  thumbnailUrl    String?      @map("thumbnail_url")
+  durationSeconds Int          @default(0) @map("duration_seconds")
+  publishedAt     String?      @map("published_at")
+  views           Int          @default(0)
+  likes           Int          @default(0)
+  comments        Int          @default(0)
+  oldTags         String[]     @default([]) @map("old_tags")
+  oldTagScores    Json?        @map("old_tag_scores")
+  oldAvgScore     Int          @default(0) @map("old_avg_score")
+  issues          Json?
+  seoScore        Int          @default(0) @map("seo_score")
+  generatedTags        String[]     @default([]) @map("generated_tags")
+  newTagScores         Json?        @map("new_tag_scores")
+  newAvgScore          Int          @default(0) @map("new_avg_score")
+  suggestedTitle       String?      @map("suggested_title")
+  suggestedTitles      String[]     @default([]) @map("suggested_titles")
+  suggestedDescription String?      @map("suggested_description")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+  channelAudit    ChannelAudit @relation(fields: [channelAuditId], references: [id], onDelete: Cascade)
+
+  @@index([channelAuditId])
+  @@map("video_audits")
+}

@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+
+process.env.DATABASE_URL ||= "postgresql://postgres:postgres@127.0.0.1:5433/postgres";
+process.env.STREAM_KEY_ENCRYPTION_SECRET ||= "unit-test-encryption-secret-32chars";
+
+async function main() {
+  const {
+    auditVideo,
+    buildOptimizedDescription,
+    buildRelevanceContext,
+    buildSeedQueries,
+    buildSuggestedTitles,
+    isPublicYoutubeVideoMetadata,
+    isTagRelevantToVideo,
+    joinedTagsCharLength,
+    MAX_YOUTUBE_DESCRIPTION_CHARS,
+    MAX_YOUTUBE_TITLE_CHARS,
+    scoreTag,
+    selectCombinedTagsWithBudget,
+  } = await import("../src/analytics");
+  const { decryptStreamKey } = await import("../src/crypto");
+  const { resolveYtDlpCommand } = await import("../src/runner");
+
+  type TagScoreItem = import("../src/analytics").TagScoreItem;
+  const makeTag = (
+    tag: string,
+    score: number,
+    searchRank: number | null = null
+  ): TagScoreItem => ({
+    tag,
+    score,
+    demand: score >= 70 ? "High" : score >= 45 ? "Medium" : "Low",
+    autocompletePos: null,
+    searchRank,
+  });
+
+  // 1. Tag carry-over keeps high-scoring & ranking old tags strictly under 500 chars
+  //    and filters out new candidates scoring below 70 unless live-ranked
+  const oldTags = [
+    makeTag("weak tag one", 35, null),
+    makeTag("medium tag two", 60, null),
+    makeTag("already ranking tag", 64, 4),
+    makeTag("high score old tag", 82, null),
+    makeTag("Aarti Live Bhajan", 78, null),
+  ];
+  const newCandidates: TagScoreItem[] = [
+    makeTag("aarti live bhajan", 90, 2),
+    makeTag("low filler tag", 58, null),
+    ...Array.from({ length: 20 }, (_, i) =>
+      makeTag(`suggested keyword phrase number ${i + 1}`, 85 - i, null)
+    ),
+  ];
+
+  const { chosen, totalChars } = selectCombinedTagsWithBudget(newCandidates, oldTags, 500);
+  const joined = chosen.map((c) => c.tag).join(", ");
+  assert.equal(joined.length, totalChars);
+  assert.ok(joined.length <= 500);
+  assert.ok(chosen.some((c) => c.source === "kept" && c.tag === "already ranking tag"));
+  assert.ok(chosen.some((c) => c.source === "kept" && c.tag === "high score old tag"));
+  assert.ok(!chosen.some((c) => c.tag === "weak tag one"));
+  assert.ok(!chosen.some((c) => c.tag === "medium tag two"));
+  assert.ok(!chosen.some((c) => c.tag === "low filler tag"));
+  assert.ok(chosen.every((c) => c.score >= 70 || c.searchRank !== null));
+  assert.equal(new Set(chosen.map((c) => c.tag.toLowerCase())).size, chosen.length);
+
+  // 2. Empty candidates allow full 500-char kept budget
+  const onlyOld = Array.from({ length: 15 }, (_, i) =>
+    makeTag(`bhakti live stream tag ${i + 1}`, 80 - (i % 5), null)
+  );
+  const oldOnlyRes = selectCombinedTagsWithBudget([], onlyOld, 500);
+  assert.equal(
+    joinedTagsCharLength(oldOnlyRes.chosen.map((c) => c.tag)),
+    oldOnlyRes.totalChars
+  );
+  assert.ok(oldOnlyRes.totalChars > 220 && oldOnlyRes.totalChars <= 500);
+
+  // 3. Pipe-delimited Hindi + English titles extract clean topic seeds without "108 tutorial/tips"
+  const mahaTitle =
+    "महामृत्युंजय मंत्र 108 बार 🔱 | Maha Mrityunjaya Mantra 108 Times | Powerful Shiva Mantra";
+  const mahaDesc =
+    "Experience the divine vibrations of the sacred Maha Mrityunjaya Mantra with 108 repetitions dedicated to Lord Shiva (Mahadev).";
+  const mahaSeeds = buildSeedQueries(mahaTitle, mahaDesc, ["maha mrityunjaya mantra"]);
+  assert.ok(mahaSeeds.some((s) => s.includes("maha mrityunjaya mantra")));
+  assert.ok(mahaSeeds.some((s) => s.includes("shiva mantra")));
+  assert.ok(mahaSeeds.some((s) => s.includes("महामृत्युंजय मंत्र")));
+  assert.ok(!mahaSeeds.some((s) => s.includes("108 tutorial") || s.includes("108 tips")));
+
+  // 4. Irrelevant autocomplete hits are rejected even when they match "108" or "experience divine"
+  const mahaCtx = buildRelevanceContext(mahaTitle, mahaDesc, ["mahadev mantra"]);
+  assert.equal(isTagRelevantToVideo("omnichord 108 tutorial", mahaCtx), false);
+  assert.equal(isTagRelevantToVideo("salmo 108 tutorial piano", mahaCtx), false);
+  assert.equal(isTagRelevantToVideo("108 hanuman chalisa experience", mahaCtx), false);
+  assert.equal(isTagRelevantToVideo("maha mrityunjaya mantra 108 times", mahaCtx), true);
+  assert.equal(isTagRelevantToVideo("mahamrityunjaya mantra lyrics", mahaCtx), true);
+  assert.equal(isTagRelevantToVideo("powerful shiva mantra", mahaCtx), true);
+  assert.equal(isTagRelevantToVideo("महामृत्युंजय मंत्र 108 बार", mahaCtx), true);
+
+  const stotramTitle =
+    "श्री शिवाष्टकम् स्तोत्रम् 🔱 | Powerful Shiva Stotram | भगवान शिव की दिव्य स्तुति | हर हर महादेव";
+  const stotramDesc =
+    "Experience the divine energy and peaceful devotion of श्री शिवाष्टकम् स्तोत्रम् dedicated to Lord Shiva.";
+  const stotramSeeds = buildSeedQueries(stotramTitle, stotramDesc, ["Shiv Ashtakam Stotram"]);
+  assert.ok(stotramSeeds.some((s) => s.includes("shiva stotram")));
+  assert.ok(!stotramSeeds.some((s) => s.includes("experience divine")));
+
+  const stotramCtx = buildRelevanceContext(stotramTitle, stotramDesc, ["Shiv Ashtakam Stotram"]);
+  assert.equal(isTagRelevantToVideo("experience the divine bette midler", stotramCtx), false);
+  assert.equal(isTagRelevantToVideo("divine experience bk hussain", stotramCtx), false);
+  assert.equal(isTagRelevantToVideo("experience divine power om dum durgayei namaha", stotramCtx), false);
+  assert.equal(isTagRelevantToVideo("powerful shiva stotram", stotramCtx), true);
+  assert.equal(isTagRelevantToVideo("shiva stotram lyrics", stotramCtx), true);
+
+  // 5. Relevant autocomplete hit scores High (>= 70)
+  const autoMap = new Map<string, number>([
+    ["maha mrityunjaya mantra 108 times", 1],
+    ["powerful shiva stotram", 2],
+  ]);
+  const scoredMaha = scoreTag("maha mrityunjaya mantra 108 times", mahaCtx, autoMap);
+  assert.ok(scoredMaha.score >= 70 && scoredMaha.demand === "High");
+
+  // 6. Suggested titles: at least 3 distinct high-ranking titles, each <= 100 chars
+  const rankedTagsForTitles: TagScoreItem[] = [
+    makeTag("maha mrityunjaya mantra 108 times", 98, 2),
+    makeTag("powerful shiva mantras", 94, null),
+    makeTag("maha mrityunjaya mantra fast", 89, null),
+    makeTag("महामृत्युंजय मंत्र 108 बार", 97, null),
+  ];
+  const titles = buildSuggestedTitles(mahaTitle, rankedTagsForTitles);
+  assert.ok(titles.length >= 3, `Expected at least 3 titles, got ${titles.length}`);
+  assert.equal(new Set(titles.map((t) => t.toLowerCase())).size, titles.length);
+  for (const t of titles) {
+    assert.ok(t.length <= MAX_YOUTUBE_TITLE_CHARS, `Title too long: ${t.length}`);
+  }
+  assert.ok(titles[2].length <= 70, `Option 3 should be <= 70 chars, got ${titles[2].length}`);
+
+  // 7. Optimized description preserves content, includes hashtags, and enforces <= 5,000 chars
+  const longDesc = `${"ॐ त्र्यम्बकं यजामहे सुगन्धिं पुष्टिवर्धनम्। ".repeat(160)}\n#ShivaMantra`;
+  const optDesc = buildOptimizedDescription({
+    title: mahaTitle,
+    description: longDesc,
+    suggestedTitle: titles[0],
+    chosenTags: rankedTagsForTitles,
+  });
+  assert.ok(optDesc.length <= MAX_YOUTUBE_DESCRIPTION_CHARS);
+  assert.ok(optDesc.includes("#MahaMrityunjayaMantra108Times") || optDesc.includes("#ShivaMantra"));
+
+  const normalDesc = buildOptimizedDescription({
+    title: mahaTitle,
+    description: mahaDesc,
+    suggestedTitle: titles[0],
+    chosenTags: rankedTagsForTitles,
+  });
+  assert.ok(normalDesc.length <= MAX_YOUTUBE_DESCRIPTION_CHARS);
+  assert.ok(normalDesc.includes(mahaDesc));
+  assert.ok(/#[\p{L}\p{M}\p{N}_]+/u.test(normalDesc));
+
+  // 8. auditVideo flags > 5,000 char descriptions and recognizes Unicode hashtags
+  const overLimitAudit = auditVideo({
+    title: "Maha Mrityunjaya Mantra 108 Times | Shiva Mantra",
+    description: `${"a".repeat(5100)} #महामृत्युंजयमंत्र`,
+    tags: ["maha mrityunjaya mantra"],
+    hasCaptions: true,
+    oldAvgScore: 80,
+  });
+  assert.ok(overLimitAudit.issues.some((i) => i.area === "description" && i.message.includes("5,000")));
+  assert.ok(!overLimitAudit.issues.some((i) => i.message.includes("No #hashtags")));
+
+  // 9. Unlisted, private, members-only, and upcoming videos are excluded from scans
+  assert.equal(isPublicYoutubeVideoMetadata({ availability: "public", title: "Shiva Mantra" }).allowed, true);
+  assert.equal(isPublicYoutubeVideoMetadata({ availability: null, title: "Shiva Mantra" }).allowed, true);
+  assert.equal(isPublicYoutubeVideoMetadata({ availability: "unlisted", title: "Live Replay" }).allowed, false);
+  assert.equal(isPublicYoutubeVideoMetadata({ availability: "private", title: "Draft" }).allowed, false);
+  assert.equal(isPublicYoutubeVideoMetadata({ availability: "subscriber_only", title: "Members" }).allowed, false);
+  assert.equal(isPublicYoutubeVideoMetadata({ availability: null, title: "[Private video]" }).allowed, false);
+  assert.equal(isPublicYoutubeVideoMetadata({ availability: null, title: "[Deleted video]" }).allowed, false);
+  assert.equal(isPublicYoutubeVideoMetadata({ availability: "public", live_status: "is_upcoming", title: "Upcoming" }).allowed, false);
+
+  // 10. Invalid cipher payload rejects cleanly
+  assert.throws(() => decryptStreamKey("invalid-format"), /Invalid encrypted/);
+
+  // 11. resolveYtDlpCommand preserves arguments
+  const cmd = resolveYtDlpCommand(["--version"]);
+  assert.ok(cmd.args.includes("--version"));
+
+  // 11. Encode progress: reports each 10% step once, with ETA, ignores `progress=end`
+  const { createEncodeProgressTracker } = await import("../src/encode-progress");
+  const feed = (track: (l: string) => string | null, outSec: number, speed: string, progress = "continue") =>
+    [`out_time_us=${Math.round(outSec * 1e6)}`, `speed=${speed}`, `progress=${progress}`].map(track).filter(Boolean);
+  const track = createEncodeProgressTracker({ durationSec: 2924 });
+  assert.deepEqual(feed(track, 100, "5.5x"), []); // 3% — below first step
+  assert.deepEqual(feed(track, 300, "5.5x"), ["10% (05:00 / 48:44) at 5.5x, ~07:57 left"]);
+  assert.deepEqual(feed(track, 310, "5.5x"), []); // still 10%, no repeat
+  assert.deepEqual(feed(track, 1800, "5.6x"), ["60% (30:00 / 48:44) at 5.6x, ~03:20 left"]); // jumps straight to 60
+  assert.deepEqual(feed(track, 2924, "5.6x", "end"), []);
+
+  // 12. Encode progress without a known duration: time-based, throttled
+  let clock = 0;
+  const trackNoDur = createEncodeProgressTracker({ durationSec: null, intervalMs: 30_000, now: () => clock });
+  clock = 10_000;
+  assert.deepEqual(feed(trackNoDur, 50, "6x"), []);
+  clock = 31_000;
+  assert.deepEqual(feed(trackNoDur, 180, "6x"), ["03:00 of video encoded at 6x"]);
+
+  // 13. Audio Studio lyric parser separates stage cues from spoken chants & ACE-Step sections
+  const { mixDevotionalAudio, parseLyricsForStudio } = await import("../src/audio-studio");
+  const parsed = parseLyricsForStudio(
+    [
+      "# वेदसार शिव स्तोत्रम् – महादेव दिव्य स्तुति",
+      "[Intro – 25 Seconds]",
+      "[Deep Tanpura Drone, Temple Bells, Soft Damru]",
+      "ॐ नमः शिवाय।",
+      "[Verse 1 – Deep Male Devotional Voice]",
+      "पशूनां पतिं पापनाशं परेशं",
+      "[Chorus – Male Lead]",
+      "हर हर महादेव!",
+    ].join("\n")
+  );
+  assert.ok(!parsed.spokenText.includes("Deep Tanpura"));
+  assert.ok(!parsed.spokenText.includes("Verse 1"));
+  assert.ok(parsed.spokenText.includes("ॐ नमः शिवाय।"));
+  assert.ok(parsed.spokenText.includes("पशूनां पतिं पापनाशं परेशं"));
+  assert.ok(parsed.formattedForAceStep.includes("[intro]"));
+  assert.ok(parsed.formattedForAceStep.includes("[inst]"));
+  assert.ok(parsed.formattedForAceStep.includes("[verse]"));
+  assert.ok(parsed.formattedForAceStep.includes("[chorus]"));
+  await assert.rejects(
+    () => mixDevotionalAudio({ vocalMode: "none", instrumentalMode: "none" }),
+    /Select at least/
+  );
+
+  console.log("WORKER_UNIT_TESTS_PASSED");
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
