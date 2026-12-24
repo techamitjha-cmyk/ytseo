@@ -302,11 +302,13 @@ export async function clipShortOnWorker(payload: {
   startSec: number;
   durationSec: number;
   captionText?: string;
+  burnSubtitles?: boolean;
 }): Promise<{
   buffer: ArrayBuffer;
   contentType: string;
   contentDisposition: string;
   durationSec: string | null;
+  subtitlesApplied: boolean;
 }> {
   const res = await fetch(`${WORKER_URL}/shorts/clip`, {
     method: "POST",
@@ -330,5 +332,181 @@ export async function clipShortOnWorker(payload: {
     contentDisposition:
       res.headers.get("content-disposition") || 'attachment; filename="youtube-short.mp4"',
     durationSec: res.headers.get("x-short-duration-sec"),
+    subtitlesApplied: res.headers.get("x-short-subtitles") === "1",
+  };
+}
+
+export interface CommentInsightItem {
+  author: string;
+  text: string;
+  likes: number;
+}
+
+export interface CommentTimestampMention {
+  timestamp: string;
+  seconds: number;
+  author: string;
+  text: string;
+  likes: number;
+}
+
+export interface CommentMineResult {
+  videoTitle: string;
+  videoUrl: string;
+  totalAnalyzed: number;
+  sentiment: {
+    positive: number;
+    requests: number;
+    issues: number;
+    neutral: number;
+  };
+  viewerRequests: CommentInsightItem[];
+  timestampMentions: CommentTimestampMention[];
+  topThemes: Array<{ term: string; count: number }>;
+  topComments: CommentInsightItem[];
+}
+
+export async function mineCommentsOnWorker(payload: {
+  videoUrl: string;
+  maxComments?: number;
+}): Promise<CommentMineResult> {
+  return workerFetch<CommentMineResult>(
+    "/analytics/comments",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    110_000
+  );
+}
+
+export interface KeywordRankCheckItem {
+  keyword: string;
+  rank: number | null;
+  scannedResults: number;
+  topCompetingTitle: string | null;
+  topCompetingChannel: string | null;
+  checkedAt: string;
+}
+
+export async function checkKeywordRanksOnWorker(payload: {
+  videoId: string;
+  keywords: string[];
+}): Promise<{ results: KeywordRankCheckItem[] }> {
+  return workerFetch<{ results: KeywordRankCheckItem[] }>(
+    "/analytics/check-ranks",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    140_000
+  );
+}
+
+export interface TranscriptSeoResult {
+  hasCaptions: boolean;
+  videoTitle: string;
+  targetKeyword: string;
+  spokenInFirst30s: boolean;
+  first30sSample: string;
+  firstSpeechSec: number | null;
+  keywordMentionCount: number;
+  totalWords: number;
+  transcriptChapters: string[];
+  summarySnippet: string;
+  recommendation: string;
+}
+
+export async function analyzeTranscriptOnWorker(payload: {
+  videoUrl: string;
+  targetKeyword?: string;
+}): Promise<TranscriptSeoResult> {
+  return workerFetch<TranscriptSeoResult>(
+    "/analytics/transcript",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    90_000
+  );
+}
+
+export async function fetchContentIdeaSuggestionsOnWorker(
+  seeds: string[]
+): Promise<{ suggestions: string[] }> {
+  return workerFetch<{ suggestions: string[] }>(
+    "/analytics/content-ideas",
+    {
+      method: "POST",
+      body: JSON.stringify({ seeds }),
+    },
+    20_000
+  );
+}
+
+export type StoryboardEffect = "auto" | "rain" | "flicker" | "golden" | "night" | "clean";
+
+export interface StoryboardScenePayload {
+  imageBase64: string;
+  imageExt: string;
+  storyText: string;
+  prompt: string;
+  durationSec: number;
+  effect?: StoryboardEffect;
+}
+
+export async function renderStoryboardOnWorker(payload: {
+  scenes: StoryboardScenePayload[];
+  aspectRatio: "16:9" | "9:16";
+  globalPrompt: string;
+  transitionSec: number;
+  includeAmbientAudio: boolean;
+  enableFreeTts?: boolean;
+  ttsVoice?: string;
+  audioBase64?: string;
+  audioExt?: string;
+}): Promise<{
+  buffer: ArrayBuffer;
+  contentType: string;
+  contentDisposition: string;
+  durationSec: string | null;
+  voiceoverApplied: boolean;
+  effectsCount: string | null;
+}> {
+  let res: Response;
+  try {
+    res = await fetch(`${WORKER_URL}/storyboard/render`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-worker-secret": WORKER_SECRET,
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal: AbortSignal.timeout(360_000),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Connection failed";
+    if (/fetch failed|ECONNREFUSED|ECONNRESET/i.test(msg)) {
+      throw new Error(
+        `Cannot reach streaming worker at ${WORKER_URL}. Make sure the worker is running and restarted (cd worker && npm run dev).`
+      );
+    }
+    throw new Error(`Storyboard worker error: ${msg}`);
+  }
+
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errJson.error || `Worker returned ${res.status}`);
+  }
+
+  return {
+    buffer: await res.arrayBuffer(),
+    contentType: res.headers.get("content-type") || "video/mp4",
+    contentDisposition:
+      res.headers.get("content-disposition") || 'attachment; filename="storyboard-video.mp4"',
+    durationSec: res.headers.get("x-storyboard-duration-sec"),
+    voiceoverApplied: res.headers.get("x-storyboard-voiceover") === "1",
+    effectsCount: res.headers.get("x-storyboard-effects"),
   };
 }

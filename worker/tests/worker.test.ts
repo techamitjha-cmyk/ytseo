@@ -302,6 +302,61 @@ async function main() {
   assert.ok(shortSeo.description.includes("https://www.youtube.com/watch?v=abc123"));
   assert.ok(shortSeo.hashtags.includes("#Shorts"));
 
+  // 16. Comment miner extracts requests, sentiment, themes, and timestamps
+  const {
+    analyzeCommentsData,
+    evaluateTranscriptSeo,
+    parseVttCues,
+  } = await import("../src/youtube-insights");
+  const commentRes = analyzeCommentsData(
+    [
+      { author: "Devotee 1", text: "Amazing peaceful chant! Please upload Rudrashtakam next 🙏", like_count: 42 },
+      { author: "Devotee 2", text: "Goosebumps at 02:15 har har mahadev", like_count: 19 },
+      { author: "Viewer 3", text: "Audio volume is a bit low at start, great chant though", like_count: 5 },
+    ],
+    "Shiva Stotram",
+    "https://www.youtube.com/watch?v=abc123"
+  );
+  assert.equal(commentRes.totalAnalyzed, 3);
+  assert.equal(commentRes.viewerRequests.length, 1);
+  assert.equal(commentRes.timestampMentions.length, 1);
+  assert.equal(commentRes.timestampMentions[0].timestamp, "02:15");
+  assert.equal(commentRes.sentiment.issues, 1);
+
+  // 17. Transcript SEO parser detects keyword in first 30 seconds & builds chapters
+  const sampleVtt = [
+    "WEBVTT",
+    "",
+    "00:00:02.000 --> 00:00:10.000",
+    "Welcome to this powerful Shiva Stotram chant",
+    "",
+    "00:01:00.000 --> 00:01:15.000",
+    "Listen peacefully to the sacred shiva stotram mantra",
+    "",
+    "00:04:00.000 --> 00:04:20.000",
+    "Thank you for chanting shiva stotram with us today",
+  ].join("\n");
+  const cues = parseVttCues(sampleVtt);
+  assert.equal(cues.length, 3);
+  const txRes = evaluateTranscriptSeo(cues, "shiva stotram", "Shiva Stotram");
+  assert.equal(txRes.hasCaptions, true);
+  assert.equal(txRes.spokenInFirst30s, true);
+  assert.equal(txRes.keywordMentionCount, 3);
+  assert.ok(txRes.transcriptChapters.length >= 3);
+
+  // 18. Storyboard prompt & FX parser detects Hindi/English moods & camera motions
+  const { detectSceneEffect, parseStoryboardMotion } = await import("../src/storyboard-studio");
+  assert.equal(parseStoryboardMotion("slow zoom out reveal", 0), "zoom_out");
+  assert.equal(parseStoryboardMotion("pan right across temple", 0), "pan_right");
+  assert.equal(parseStoryboardMotion("tilt up toward the sky", 0), "tilt_up");
+  assert.equal(parseStoryboardMotion("dramatic close up zoom in", 0), "zoom_in");
+  assert.equal(parseStoryboardMotion("", 1), "pan_right");
+  assert.equal(detectSceneEffect("", "एक दिन बारिश के बाद वह उदास होकर घर लौट रहा था।"), "rain");
+  assert.equal(detectSceneEffect("", "रास्ते में उसने एक छोटे से दीपक को देखा"), "flicker");
+  assert.equal(detectSceneEffect("", "रात का समय था और चाँद चमक रहा था"), "night");
+  assert.equal(detectSceneEffect("", "उसका सपना था कि वह सफल इंसान बने"), "golden");
+  assert.equal(detectSceneEffect("zoom in", "plain neutral scene", "clean"), "clean");
+
   console.log("WORKER_UNIT_TESTS_PASSED");
 }
 

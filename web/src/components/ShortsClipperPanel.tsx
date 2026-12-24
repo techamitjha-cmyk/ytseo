@@ -54,17 +54,24 @@ export default function ShortsClipperPanel({
   const [startTime, setStartTime] = useState("0:30");
   const [durationSec, setDurationSec] = useState(30);
   const [captionText, setCaptionText] = useState("");
+  const [burnSubtitles, setBurnSubtitles] = useState(true);
 
   const [detecting, setDetecting] = useState(false);
   const [detection, setDetection] = useState<DetectShortSegmentsResult | null>(null);
   const [selectedSegId, setSelectedSegId] = useState<string | null>(null);
 
   const [rendering, setRendering] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
   const [outputName, setOutputName] = useState("youtube-short.mp4");
+  const [outputSubsApplied, setOutputSubsApplied] = useState<boolean | null>(null);
+  const [batchOutputs, setBatchOutputs] = useState<
+    Array<{ id: string; label: string; url: string; fileName: string; durationSec: number; subsApplied: boolean }>
+  >([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const urlRef = useRef<string | null>(null);
+  const batchUrlsRef = useRef<string[]>([]);
 
   useEffect(() => {
     if (initialUrl) setVideoUrl(initialUrl);
@@ -73,6 +80,7 @@ export default function ShortsClipperPanel({
   useEffect(() => {
     return () => {
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      for (const u of batchUrlsRef.current) URL.revokeObjectURL(u);
     };
   }, []);
 
@@ -146,6 +154,7 @@ export default function ShortsClipperPanel({
           startSec,
           durationSec,
           captionText: captionText.trim() || undefined,
+          burnSubtitles,
         }),
       });
       if (!res.ok) {
@@ -158,15 +167,74 @@ export default function ShortsClipperPanel({
       const disp = res.headers.get("content-disposition") || "";
       const match = disp.match(/filename="?([^"]+)"?/i);
       const fname = match?.[1] || `youtube-short-${startSec}s-${durationSec}s.mp4`;
+      const subsApplied = res.headers.get("x-short-subtitles") === "1";
 
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       const objectUrl = URL.createObjectURL(blob);
       urlRef.current = objectUrl;
       setOutputUrl(objectUrl);
       setOutputName(fname);
+      setOutputSubsApplied(subsApplied);
     } catch {
       setError("Network error while rendering vertical Short.");
     } finally {
+      setRendering(false);
+    }
+  }
+
+  async function handleBatchRenderAll() {
+    if (!detection || detection.segments.length === 0) return;
+    setError(null);
+    setRendering(true);
+    for (const u of batchUrlsRef.current) URL.revokeObjectURL(u);
+    batchUrlsRef.current = [];
+    setBatchOutputs([]);
+
+    const created: Array<{
+      id: string;
+      label: string;
+      url: string;
+      fileName: string;
+      durationSec: number;
+      subsApplied: boolean;
+    }> = [];
+
+    try {
+      for (let i = 0; i < detection.segments.length; i++) {
+        const seg = detection.segments[i];
+        setBatchProgress(`Rendering clip ${i + 1} of ${detection.segments.length} (${seg.label})…`);
+        const res = await fetch("/api/shorts/clip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            videoUrl: detection.videoUrl,
+            startSec: seg.startSec,
+            durationSec: seg.durationSec,
+            captionText: captionText.trim() || undefined,
+            burnSubtitles,
+          }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(data.error || `Clip ${i + 1} failed.`);
+        }
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        batchUrlsRef.current.push(objectUrl);
+        created.push({
+          id: seg.id,
+          label: seg.label,
+          url: objectUrl,
+          fileName: `short-${i + 1}-${seg.startSec}s-${seg.durationSec}s.mp4`,
+          durationSec: seg.durationSec,
+          subsApplied: res.headers.get("x-short-subtitles") === "1",
+        });
+        setBatchOutputs([...created]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Batch rendering failed.");
+    } finally {
+      setBatchProgress(null);
       setRendering(false);
     }
   }
@@ -248,9 +316,20 @@ export default function ShortsClipperPanel({
                       ? "Top Most-Replayed Peaks Found (YouTube Audience Heatmap)"
                       : "Smart Suggested Highlight Windows"}
                   </h4>
-                  <span className="studio-subtle text-[11px]">
-                    Duration: {formatMmSs(detection.durationSeconds)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="studio-subtle text-[11px]">
+                      Duration: {formatMmSs(detection.durationSeconds)}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={rendering}
+                      onClick={() => void handleBatchRenderAll()}
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                      Batch Render All {detection.segments.length}
+                    </Button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
                   {detection.segments.map((seg) => {
@@ -337,10 +416,23 @@ export default function ShortsClipperPanel({
               </div>
             </div>
 
+            <label className="studio-muted flex cursor-pointer items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={burnSubtitles}
+                onChange={(e) => setBurnSubtitles(e.target.checked)}
+                className="h-3.5 w-3.5 accent-red-600"
+              />
+              <span>
+                Auto-burn synced YouTube subtitles/captions onto the 9:16 Short (when available)
+              </span>
+            </label>
+
             {rendering && (
               <p className="studio-muted flex items-center gap-2 text-xs">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-red-500" />
-                Downloading clip segment and rendering 1080×1920 vertical MP4 via FFmpeg (~20–60s)…
+                {batchProgress ||
+                  "Downloading clip segment and rendering 1080×1920 vertical MP4 via FFmpeg (~20–60s)…"}
               </p>
             )}
 
@@ -363,6 +455,16 @@ export default function ShortsClipperPanel({
                 <div>
                   <h4 className="studio-text text-sm font-semibold">
                     Vertical Short Ready ({durationSec}s · 1080×1920)
+                    {outputSubsApplied === true && (
+                      <span className="ml-2 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-500">
+                        Subtitles burned
+                      </span>
+                    )}
+                    {outputSubsApplied === false && burnSubtitles && (
+                      <span className="ml-2 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-500">
+                        No captions found
+                      </span>
+                    )}
                   </h4>
                   <p className="studio-muted mt-0.5 text-xs">
                     Upload this as a YouTube Short and link your main video or live stream using
@@ -378,6 +480,41 @@ export default function ShortsClipperPanel({
                   <Download className="h-3.5 w-3.5" />
                   Download Short MP4
                 </a>
+              </div>
+            </div>
+          )}
+          {batchOutputs.length > 0 && (
+            <div className="space-y-3">
+              <h4 className="studio-text text-sm font-semibold">
+                Batch Rendered Shorts ({batchOutputs.length})
+              </h4>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {batchOutputs.map((clip) => (
+                  <div
+                    key={clip.id}
+                    className="studio-subcard flex flex-col items-center gap-2.5 rounded-2xl border p-3.5"
+                  >
+                    <video
+                      src={clip.url}
+                      controls
+                      className="aspect-[9/16] w-full max-w-[180px] rounded-xl border bg-black object-cover"
+                    />
+                    <div className="text-center">
+                      <p className="studio-text text-xs font-semibold">{clip.label}</p>
+                      <p className="studio-subtle text-[10px]">
+                        {clip.durationSec}s · {clip.subsApplied ? "Subtitles burned" : "Clean 9:16"}
+                      </p>
+                    </div>
+                    <a
+                      href={clip.url}
+                      download={clip.fileName}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download
+                    </a>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -415,7 +552,42 @@ export default function ShortsClipperPanel({
                 void copyText("short-tags", detection.seoPack.hashtags.join(" "))
               }
             />
-          </CardContent>
+            {batchOutputs.length > 0 && (
+            <div className="space-y-3">
+              <h4 className="studio-text text-sm font-semibold">
+                Batch Rendered Shorts ({batchOutputs.length})
+              </h4>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {batchOutputs.map((clip) => (
+                  <div
+                    key={clip.id}
+                    className="studio-subcard flex flex-col items-center gap-2.5 rounded-2xl border p-3.5"
+                  >
+                    <video
+                      src={clip.url}
+                      controls
+                      className="aspect-[9/16] w-full max-w-[180px] rounded-xl border bg-black object-cover"
+                    />
+                    <div className="text-center">
+                      <p className="studio-text text-xs font-semibold">{clip.label}</p>
+                      <p className="studio-subtle text-[10px]">
+                        {clip.durationSec}s · {clip.subsApplied ? "Subtitles burned" : "Clean 9:16"}
+                      </p>
+                    </div>
+                    <a
+                      href={clip.url}
+                      download={clip.fileName}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download
+                    </a>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </CardContent>
         </Card>
       )}
     </div>

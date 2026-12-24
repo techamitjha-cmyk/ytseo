@@ -11,6 +11,7 @@ const clipSchema = z.object({
   startSec: z.number().min(0).max(43200),
   durationSec: z.number().min(5).max(60),
   captionText: z.string().trim().max(80).optional(),
+  burnSubtitles: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -39,6 +40,7 @@ export async function POST(req: NextRequest) {
       startSec: Number(body?.startSec ?? 0),
       durationSec: Number(body?.durationSec ?? 30),
       captionText: typeof body?.captionText === "string" ? body.captionText : undefined,
+      burnSubtitles: Boolean(body?.burnSubtitles),
     });
     if (!parsed.success) {
       return NextResponse.json(
@@ -53,6 +55,7 @@ export async function POST(req: NextRequest) {
       headers: {
         "Content-Type": result.contentType,
         "Content-Disposition": result.contentDisposition,
+        "X-Short-Subtitles": result.subtitlesApplied ? "1" : "0",
         ...(result.durationSec ? { "X-Short-Duration-Sec": result.durationSec } : {}),
       },
     });

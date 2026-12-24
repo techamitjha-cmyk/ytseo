@@ -5,7 +5,14 @@ import {
   generateTagsForVideo,
   scanYoutubeChannel,
 } from "./analytics";
+import { renderStoryboardVideo } from "./storyboard-studio";
 import { clipYoutubeShort, detectBestShortSegments } from "./shorts-clipper";
+import {
+  analyzeVideoTranscript,
+  checkKeywordRanks,
+  fetchContentIdeaSuggestions,
+  mineYoutubeComments,
+} from "./youtube-insights";
 import {
   generateWithAceStepCloud,
   getAudioStudioCapabilities,
@@ -32,9 +39,9 @@ import {
 
 const app = express();
 const defaultJson = express.json();
-const largeAudioJson = express.json({ limit: "70mb" });
+const largeAudioJson = express.json({ limit: "80mb" });
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path === "/audio-studio/mix") {
+  if (req.path === "/audio-studio/mix" || req.path === "/storyboard/render") {
     largeAudioJson(req, res, next);
     return;
   }
@@ -195,6 +202,60 @@ app.post("/shorts/detect", requireAuth, async (req: Request, res: Response) => {
   }
 });
 
+app.post("/analytics/comments", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const videoUrl = String(req.body?.videoUrl || "");
+    const maxComments =
+      req.body?.maxComments !== undefined ? Number(req.body.maxComments) : 60;
+    const result = await mineYoutubeComments({ videoUrl, maxComments });
+    res.json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to mine comments";
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post("/analytics/check-ranks", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const videoId = String(req.body?.videoId || "");
+    const keywords = Array.isArray(req.body?.keywords)
+      ? req.body.keywords.map((k: unknown) => String(k))
+      : [];
+    const results = await checkKeywordRanks({ videoId, keywords });
+    res.json({ results });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to check keyword ranks";
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post("/analytics/transcript", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const videoUrl = String(req.body?.videoUrl || "");
+    const targetKeyword =
+      typeof req.body?.targetKeyword === "string" ? req.body.targetKeyword : "";
+    const result = await analyzeVideoTranscript({ videoUrl, targetKeyword });
+    res.json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to analyze transcript";
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post("/analytics/content-ideas", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const seeds = Array.isArray(req.body?.seeds)
+      ? req.body.seeds.map((s: unknown) => String(s))
+      : [];
+    const suggestions = await fetchContentIdeaSuggestions(seeds);
+    res.json({ suggestions });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to fetch content idea suggestions";
+    res.status(400).json({ error: message });
+  }
+});
+
 app.post("/shorts/clip", requireAuth, async (req: Request, res: Response) => {
   try {
     const videoUrl = String(req.body?.videoUrl || "");
@@ -202,16 +263,19 @@ app.post("/shorts/clip", requireAuth, async (req: Request, res: Response) => {
     const durationSec = Number(req.body?.durationSec ?? 30);
     const captionText =
       typeof req.body?.captionText === "string" ? req.body.captionText : undefined;
+    const burnSubtitles = Boolean(req.body?.burnSubtitles);
     const result = await clipYoutubeShort({
       videoUrl,
       startSec,
       durationSec,
       captionText,
+      burnSubtitles,
     });
 
     res.setHeader("Content-Type", result.mimeType);
     res.setHeader("Content-Disposition", `attachment; filename="${result.fileName}"`);
     res.setHeader("X-Short-Duration-Sec", String(result.durationSec));
+    res.setHeader("X-Short-Subtitles", result.subtitlesApplied ? "1" : "0");
     res.send(result.buffer);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to clip vertical Short";
@@ -288,6 +352,35 @@ app.post("/audio-studio/acestep", requireAuth, async (req: Request, res: Respons
     res.send(result.buffer);
   } catch (err) {
     const message = err instanceof Error ? err.message : "ACE-Step cloud generation failed";
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post("/storyboard/render", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const result = await renderStoryboardVideo({
+      scenes: Array.isArray(req.body?.scenes) ? req.body.scenes : [],
+      aspectRatio: req.body?.aspectRatio === "9:16" ? "9:16" : "16:9",
+      globalPrompt:
+        typeof req.body?.globalPrompt === "string" ? req.body.globalPrompt : "",
+      transitionSec:
+        req.body?.transitionSec !== undefined ? Number(req.body.transitionSec) : 0.6,
+      includeAmbientAudio: req.body?.includeAmbientAudio !== false,
+      enableFreeTts: Boolean(req.body?.enableFreeTts),
+      ttsVoice:
+        typeof req.body?.ttsVoice === "string" ? req.body.ttsVoice : "hi-IN-MadhurNeural",
+      audioBase64:
+        typeof req.body?.audioBase64 === "string" ? req.body.audioBase64 : undefined,
+      audioExt: typeof req.body?.audioExt === "string" ? req.body.audioExt : undefined,
+    });
+    res.setHeader("Content-Type", result.mimeType);
+    res.setHeader("Content-Disposition", `attachment; filename="${result.fileName}"`);
+    res.setHeader("X-Storyboard-Duration-Sec", String(result.durationSec));
+    res.setHeader("X-Storyboard-Voiceover", result.voiceoverApplied ? "1" : "0");
+    res.setHeader("X-Storyboard-Effects", String(result.effectsCount));
+    res.send(result.buffer);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to render storyboard video";
     res.status(400).json({ error: message });
   }
 });

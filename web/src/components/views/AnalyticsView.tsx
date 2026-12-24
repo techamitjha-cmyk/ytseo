@@ -12,10 +12,14 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
+  Flame,
   Heart,
   Image as ImageIcon,
+  KeyRound,
   Loader2,
   MessageSquare,
+  Printer,
   Scissors,
   Search,
   Sparkles,
@@ -25,9 +29,12 @@ import {
   TrendingUp,
 } from "lucide-react";
 import CompetitorGapPanel from "@/components/CompetitorGapPanel";
+import DeepSeoToolsPanel from "@/components/DeepSeoToolsPanel";
 import ShortsClipperPanel from "@/components/ShortsClipperPanel";
+import StrategyLabPanel from "@/components/StrategyLabPanel";
 import ThumbnailAuditModal from "@/components/ThumbnailAuditModal";
 import VideoGrowthTools from "@/components/VideoGrowthTools";
+import YoutubeApiProPanel from "@/components/YoutubeApiProPanel";
 import type {
   ChannelAuditRow,
   TagScoreItem,
@@ -55,8 +62,77 @@ function formatDuration(sec: number): string {
 const PAGE_SIZE = 25;
 
 export default function AnalyticsView() {
-  const [analyticsTab, setAnalyticsTab] = useState<"audit" | "competitors" | "clipper">("audit");
+  const [analyticsTab, setAnalyticsTab] = useState<
+    "audit" | "strategy" | "competitors" | "deep" | "clipper" | "api"
+  >("audit");
+  const [bulkStatus, setBulkStatus] = useState<string | null>(null);
   const [clipperUrl, setClipperUrl] = useState("");
+  const [ytApiKeyInput, setYtApiKeyInput] = useState("");
+  const [savedYtApiKey, setSavedYtApiKey] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [testingApiKey, setTestingApiKey] = useState(false);
+  const [apiKeyError, setApiKeyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem("yt_stream_youtube_api_key") || "";
+      if (stored) {
+        setSavedYtApiKey(stored);
+        setYtApiKeyInput(stored);
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
+  async function handleConnectApiKey(e: React.FormEvent) {
+    e.preventDefault();
+    const key = ytApiKeyInput.trim();
+    if (key.length < 20) {
+      setApiKeyError("Enter a valid YouTube Data API v3 key (starts with AIza...).");
+      return;
+    }
+    setApiKeyError(null);
+    setTestingApiKey(true);
+    try {
+      const res = await fetch("/api/analytics/youtube-api", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-youtube-api-key": key,
+        },
+        body: JSON.stringify({ action: "test" }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setApiKeyError(data.error || "API key validation failed.");
+        return;
+      }
+      setSavedYtApiKey(key);
+      try {
+        window.localStorage.setItem("yt_stream_youtube_api_key", key);
+      } catch {
+        // Ignore storage error
+      }
+      setAnalyticsTab("api");
+    } catch {
+      setApiKeyError("Network error while verifying YouTube API key.");
+    } finally {
+      setTestingApiKey(false);
+    }
+  }
+
+  function handleClearApiKey() {
+    setSavedYtApiKey("");
+    setYtApiKeyInput("");
+    setApiKeyError(null);
+    try {
+      window.localStorage.removeItem("yt_stream_youtube_api_key");
+    } catch {
+      // Ignore
+    }
+    if (analyticsTab === "api") setAnalyticsTab("audit");
+  }
   const [scanMode, setScanMode] = useState<"channel" | "video">("channel");
   const [channelUrl, setChannelUrl] = useState("");
   const [limit, setLimit] = useState(12);
@@ -240,6 +316,51 @@ export default function AnalyticsView() {
     }
   }
 
+  async function handleBulkOptimizeTop5() {
+    if (!activeAudit || bulkStatus) return;
+    const candidates = [...activeAudit.videos]
+      .filter((v) => v.generatedTags.length === 0)
+      .sort((a, b) => a.seoScore - b.seoScore)
+      .slice(0, 5);
+    if (candidates.length === 0) {
+      setScanError("All videos in this scan already have generated tags!");
+      return;
+    }
+    setScanError(null);
+    for (let i = 0; i < candidates.length; i++) {
+      setBulkStatus(`Optimizing ${i + 1}/${candidates.length}: ${candidates[i].title.slice(0, 32)}…`);
+      await handleGenerateTags(candidates[i].id);
+    }
+    setBulkStatus(null);
+  }
+
+  function printActionPlan(audit: ChannelAuditRow) {
+    const win = window.open("", "_blank", "width=960,height=720");
+    if (!win) return;
+    const rows = audit.videos
+      .slice(0, 40)
+      .map((v) => {
+        const issues = Array.isArray(v.issues) ? v.issues.map((i) => i.message).join("; ") : "";
+        return `<tr>
+          <td><strong>${v.title.replace(/</g, "&lt;")}</strong><br/><small>${v.videoUrl}</small></td>
+          <td>${v.seoScore}/100</td>
+          <td>${v.views.toLocaleString()}</td>
+          <td>${(v.suggestedTitle || "—").replace(/</g, "&lt;")}</td>
+          <td>${(v.generatedTags.join(", ") || issues || "—").replace(/</g, "&lt;")}</td>
+        </tr>`;
+      })
+      .join("");
+    win.document.write(`<html><head><title>YouTube Action Plan — ${audit.channelName || "Channel"}</title>
+      <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}th{background:#f4f4f5}</style>
+      </head><body><h1>YouTube SEO Action Plan: ${audit.channelName || audit.channelHandle || "Channel"}</h1>
+      <p>Generated ${new Date().toLocaleString()} · ${audit.videos.length} video(s)</p>
+      <table><thead><tr><th>Video</th><th>SEO</th><th>Views</th><th>Suggested Title</th><th>Tags / Top Issues</th></tr></thead>
+      <tbody>${rows}</tbody></table></body></html>`);
+    win.document.close();
+    win.focus();
+    win.print();
+  }
+
   const activeAudit = useMemo(
     () => audits.find((a) => a.id === activeAuditId) ?? null,
     [audits, activeAuditId]
@@ -339,6 +460,83 @@ export default function AnalyticsView() {
 
   return (
     <div className="space-y-6">
+      {/* YouTube Data API v3 Unlock Bar */}
+      <div className="studio-card rounded-2xl border p-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-start gap-2.5">
+            <span
+              className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                savedYtApiKey
+                  ? "bg-emerald-500/15 text-emerald-500"
+                  : "bg-red-500/15 text-red-500"
+              }`}
+            >
+              <KeyRound className="h-4 w-4" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="studio-text text-xs font-bold">
+                  YouTube Data API v3 Key (Optional — Unlocks Pro Ranking Suite)
+                </p>
+                {savedYtApiKey && (
+                  <span className="pill-ok rounded-full border px-2 py-0.5 text-[10px] font-bold">
+                    Connected
+                  </span>
+                )}
+              </div>
+              <p className="studio-subtle mt-0.5 text-[11px]">
+                {savedYtApiKey
+                  ? "All API sections unlocked: Live Channel Stats, Ranking Blueprint, Keyword Opportunity, Competitor Matrix, Trending Waves & Fast Rank/Comments."
+                  : "Paste your free Google Cloud YouTube Data API v3 key (stored only in your browser) to unlock fast official analytics, Keyword Opportunity, Trending Finder & Channel Matrix."}
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleConnectApiKey(e)}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <div className="relative">
+              <input
+                type={showApiKey ? "text" : "password"}
+                value={ytApiKeyInput}
+                onChange={(e) => setYtApiKeyInput(e.target.value)}
+                placeholder="AIzaSy..."
+                className="studio-input h-9 w-56 rounded-xl border pl-3 pr-8 font-mono text-xs focus:border-emerald-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowApiKey((v) => !v)}
+                className="studio-subtle absolute right-2 top-2"
+                aria-label="Toggle API key visibility"
+              >
+                {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+            <Button type="submit" size="sm" disabled={testingApiKey}>
+              {testingApiKey ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Checking…
+                </>
+              ) : savedYtApiKey ? (
+                "Update Key"
+              ) : (
+                "Unlock API Pro"
+              )}
+            </Button>
+            {savedYtApiKey && (
+              <Button type="button" size="sm" variant="outline" onClick={handleClearApiKey}>
+                Remove
+              </Button>
+            )}
+          </form>
+        </div>
+        {apiKeyError && (
+          <p className="mt-2 text-xs font-medium text-rose-500">{apiKeyError}</p>
+        )}
+      </div>
+
       {/* Top Workspace Tabs */}
       <div className="studio-card inline-flex flex-wrap gap-1.5 rounded-2xl border p-1.5">
         <button
@@ -353,13 +551,33 @@ export default function AnalyticsView() {
         </button>
         <button
           type="button"
+          onClick={() => setAnalyticsTab("strategy")}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            analyticsTab === "strategy" ? "bg-red-600 text-white shadow-sm" : "studio-muted hover:opacity-80"
+          }`}
+        >
+          <Flame className="h-3.5 w-3.5" />
+          Strategy Lab
+        </button>
+        <button
+          type="button"
           onClick={() => setAnalyticsTab("competitors")}
           className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
             analyticsTab === "competitors" ? "bg-red-600 text-white shadow-sm" : "studio-muted hover:opacity-80"
           }`}
         >
           <Target className="h-3.5 w-3.5" />
-          Competitor Gap Finder
+          Competitor Gap
+        </button>
+        <button
+          type="button"
+          onClick={() => setAnalyticsTab("deep")}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            analyticsTab === "deep" ? "bg-red-600 text-white shadow-sm" : "studio-muted hover:opacity-80"
+          }`}
+        >
+          <MessageSquare className="h-3.5 w-3.5" />
+          Deep SEO Tools
         </button>
         <button
           type="button"
@@ -369,12 +587,47 @@ export default function AnalyticsView() {
           }`}
         >
           <Scissors className="h-3.5 w-3.5" />
-          Shorts Clipper (9:16)
+          Shorts Studio
         </button>
+        {savedYtApiKey && (
+          <button
+            type="button"
+            onClick={() => setAnalyticsTab("api")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              analyticsTab === "api"
+                ? "bg-emerald-600 text-white shadow-sm"
+                : "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            YouTube API Pro
+          </button>
+        )}
       </div>
+
+      {analyticsTab === "api" && savedYtApiKey && (
+        <YoutubeApiProPanel
+          apiKey={savedYtApiKey}
+          defaultChannelHint={activeAudit?.channelHandle || activeAudit?.channelUrl || ""}
+        />
+      )}
+
+      {analyticsTab === "strategy" && (
+        <StrategyLabPanel videos={activeAudit?.videos ?? []} />
+      )}
 
       {analyticsTab === "competitors" && (
         <CompetitorGapPanel suggestedKeywords={suggestedCompetitorKeywords} />
+      )}
+
+      {analyticsTab === "deep" && (
+        <DeepSeoToolsPanel
+          videos={activeAudit?.videos ?? []}
+          onSendToClipper={(url) => {
+            setClipperUrl(url);
+            setAnalyticsTab("clipper");
+          }}
+        />
       )}
 
       {analyticsTab === "clipper" && (
@@ -584,8 +837,8 @@ export default function AnalyticsView() {
             />
           </div>
 
-          {/* Search Videos + Export CSV */}
-          <div className="studio-card flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center">
+          {/* Search Videos + Bulk Optimize + Exports */}
+          <div className="studio-card flex flex-col gap-3 rounded-2xl border p-4 lg:flex-row lg:items-center">
             <div className="flex flex-1 items-center gap-3">
               <Search className="studio-subtle h-4 w-4 shrink-0" />
               <input
@@ -596,16 +849,52 @@ export default function AnalyticsView() {
                 className="studio-input w-full rounded-xl border px-3 py-1.5 text-sm focus:border-red-500 focus:outline-none"
               />
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => exportAuditCsv(activeAudit)}
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export CSV Report
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={Boolean(bulkStatus)}
+                onClick={() => void handleBulkOptimizeTop5()}
+              >
+                {bulkStatus ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Optimizing…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Bulk Optimize Top 5
+                  </>
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => printActionPlan(activeAudit)}
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Action Plan PDF
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => exportAuditCsv(activeAudit)}
+              >
+                <Download className="h-3.5 w-3.5" />
+                CSV
+              </Button>
+            </div>
           </div>
+
+          {bulkStatus && (
+            <div className="studio-subcard flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-red-500" />
+              <span className="studio-text">{bulkStatus}</span>
+            </div>
+          )}
 
           {/* Video Audit Rows */}
           <div className="space-y-6">

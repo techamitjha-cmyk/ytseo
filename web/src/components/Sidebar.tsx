@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
+  Film,
   LayoutDashboard,
   ListVideo,
   LogOut,
@@ -107,8 +108,31 @@ export default function Sidebar({
   const isAdmin = user.role === "ADMIN";
 
   const visibleUserItems = isAdmin
-    ? USER_NAV_ITEMS
-    : USER_NAV_ITEMS.filter((item) => user.allowedPages.includes(item.id));
+    ? [
+        ...USER_NAV_ITEMS.slice(0, 3),
+        {
+          id: "storyboard",
+          href: "/storyboard",
+          label: "Storyboard Video",
+          description: "Images + story → MP4",
+          icon: Film,
+        },
+        ...USER_NAV_ITEMS.slice(3),
+      ]
+    : [
+        ...USER_NAV_ITEMS.filter((item) => user.allowedPages.includes(item.id)),
+        ...(user.allowedPages.includes("overview") || user.allowedPages.includes("analytics")
+          ? [
+              {
+                id: "storyboard",
+                href: "/storyboard",
+                label: "Storyboard Video",
+                description: "Images + story → MP4",
+                icon: Film,
+              },
+            ]
+          : []),
+      ];
 
   const renderNavLink = (item: {
     id: string;

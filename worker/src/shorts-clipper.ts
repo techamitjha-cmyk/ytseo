@@ -13,6 +13,7 @@ export interface ShortClipInput {
   startSec: number;
   durationSec: number;
   captionText?: string;
+  burnSubtitles?: boolean;
 }
 
 export interface ShortClipResult {
@@ -20,6 +21,7 @@ export interface ShortClipResult {
   fileName: string;
   mimeType: string;
   durationSec: number;
+  subtitlesApplied: boolean;
 }
 
 export interface DetectedShortSegment {
@@ -407,6 +409,8 @@ export async function clipYoutubeShort(input: ShortClipInput): Promise<ShortClip
   const durationSec = Math.max(5, Math.min(60, Math.floor(Number(input.durationSec) || 30)));
   const endSec = startSec + durationSec;
   const captionText = (input.captionText || "").trim().replace(/\r?\n/g, " ").slice(0, 80);
+  const burnSubtitles = Boolean(input.burnSubtitles);
+  let subtitlesApplied = false;
 
   const jobDir = path.join(TEMP_MEDIA_DIR, `short-${crypto.randomUUID()}`);
   await fs.mkdir(jobDir, { recursive: true });
@@ -444,6 +448,64 @@ export async function clipYoutubeShort(input: ShortClipInput): Promise<ShortClip
     const sourcePath = path.join(jobDir, sourceName);
     const outputPath = path.join(jobDir, "short-9x16.mp4");
 
+    // Optional: download auto-captions/subtitles, slice to [startSec, endSec], shift to 0-based SRT
+    let shiftedSrtPath: string | null = null;
+    if (burnSubtitles) {
+      try {
+        const subTpl = path.join(jobDir, "sub.%(ext)s");
+        const subCmd = resolveYtDlpCommand([
+          "--skip-download",
+          "--no-playlist",
+          "--no-warnings",
+          "--write-auto-subs",
+          "--write-subs",
+          "--sub-langs",
+          "en,hi,en-orig,hi-orig",
+          "--sub-format",
+          "vtt",
+          "-o",
+          subTpl,
+          videoUrl,
+        ]);
+        await runProcess(subCmd.bin, subCmd.args, 45_000).catch(() => undefined);
+        const subFiles = await fs.readdir(jobDir);
+        const vttName = subFiles.find((f) => f.startsWith("sub.") && f.endsWith(".vtt"));
+        if (vttName) {
+          const vttRaw = await fs.readFile(path.join(jobDir, vttName), "utf8");
+          const { parseVttCues } = await import("./youtube-insights");
+          const cues = parseVttCues(vttRaw)
+            .filter((c) => c.endSec > startSec && c.startSec < endSec)
+            .map((c) => ({
+              start: Math.max(0, c.startSec - startSec),
+              end: Math.min(durationSec, c.endSec - startSec),
+              text: c.text.slice(0, 90),
+            }))
+            .filter((c) => c.end > c.start + 0.2);
+
+          if (cues.length > 0) {
+            const toSrtTime = (sec: number) => {
+              const s = Math.max(0, sec);
+              const hrs = Math.floor(s / 3600);
+              const mins = Math.floor((s % 3600) / 60);
+              const rem = Math.floor(s % 60);
+              const ms = Math.round((s - Math.floor(s)) * 1000);
+              return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")},${String(Math.min(999, ms)).padStart(3, "0")}`;
+            };
+            const srtBody = cues
+              .map(
+                (c, i) =>
+                  `${i + 1}\n${toSrtTime(c.start)} --> ${toSrtTime(c.end)}\n${c.text}\n`
+              )
+              .join("\n");
+            shiftedSrtPath = path.join(jobDir, "clip.srt");
+            await fs.writeFile(shiftedSrtPath, srtBody, "utf8");
+          }
+        }
+      } catch {
+        shiftedSrtPath = null;
+      }
+    }
+
     // Blurred full-bleed background + crisp centered foreground inside 1080x1920 vertical frame
     const filterParts = [
       "[0:v]split=2[bg][fg]",
@@ -452,14 +514,26 @@ export async function clipYoutubeShort(input: ShortClipInput): Promise<ShortClip
     ];
 
     const fontPath = captionText ? resolveOverlayFontPath() : null;
+    const postFilters: string[] = [];
     if (captionText && fontPath) {
       const captionFile = path.join(jobDir, "caption.txt");
       await fs.writeFile(captionFile, captionText, "utf8");
       const escapedTextFile = escapeFfmpegFilterPath(captionFile);
       const escapedFont = escapeFfmpegFilterPath(fontPath);
-      filterParts.push(
-        `[bgout][fgout]overlay=(W-w)/2:(H-h)/2,drawtext=fontfile='${escapedFont}':textfile='${escapedTextFile}':fontsize=54:fontcolor=white:borderw=4:bordercolor=black@0.85:box=1:boxcolor=black@0.45:boxborderw=22:x=(w-text_w)/2:y=240[vout]`
+      postFilters.push(
+        `drawtext=fontfile='${escapedFont}':textfile='${escapedTextFile}':fontsize=54:fontcolor=white:borderw=4:bordercolor=black@0.85:box=1:boxcolor=black@0.45:boxborderw=22:x=(w-text_w)/2:y=240`
       );
+    }
+    if (shiftedSrtPath) {
+      const escapedSrt = escapeFfmpegFilterPath(shiftedSrtPath);
+      postFilters.push(
+        `subtitles='${escapedSrt}':force_style='FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=48'`
+      );
+      subtitlesApplied = true;
+    }
+
+    if (postFilters.length > 0) {
+      filterParts.push(`[bgout][fgout]overlay=(W-w)/2:(H-h)/2,${postFilters.join(",")}[vout]`);
     } else {
       filterParts.push("[bgout][fgout]overlay=(W-w)/2:(H-h)/2[vout]");
     }
@@ -508,6 +582,7 @@ export async function clipYoutubeShort(input: ShortClipInput): Promise<ShortClip
       fileName: safeSlug,
       mimeType: "video/mp4",
       durationSec,
+      subtitlesApplied,
     };
   } finally {
     await fs.rm(jobDir, { recursive: true, force: true }).catch(() => undefined);

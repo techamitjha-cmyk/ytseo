@@ -56,6 +56,10 @@ const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
     title: "Channel Analytics & Tag Optimizer",
     subtitle: "Scan any YouTube channel, spot SEO problems, and copy high-ranking tags.",
   },
+  "/storyboard": {
+    title: "Storyboard to Video Studio",
+    subtitle: "Upload your storyboard images, paste your story & prompt, and export a smooth MP4.",
+  },
   "/broadcasts": {
     title: "All Broadcasts",
     subtitle: "Search, restart, inspect logs, or clean up saved stream jobs.",
