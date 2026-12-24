@@ -56,9 +56,17 @@ const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
     title: "Channel Analytics & Tag Optimizer",
     subtitle: "Scan any YouTube channel, spot SEO problems, and copy high-ranking tags.",
   },
+  "/ai-studio": {
+    title: "AI Creator Studio",
+    subtitle: "Priority Social-Media Creator, Text, Images, Voice (TTS/STT), Resume, Translator & Slides.",
+  },
   "/storyboard": {
     title: "Storyboard to Video Studio",
-    subtitle: "Upload your storyboard images, paste your story & prompt, and export a smooth MP4.",
+    subtitle: "AI story builder, character consistency, regional voiceovers & 16:9 / 9:16 / 1:1 Shorts/Reels export.",
+  },
+  "/tools": {
+    title: "PDF, Media & Free Utilities",
+    subtitle: "Compress & convert images/video/audio, remove backgrounds, PDF↔Word, formatters, QR & calculators.",
   },
   "/broadcasts": {
     title: "All Broadcasts",

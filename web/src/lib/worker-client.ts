@@ -457,7 +457,7 @@ export interface StoryboardScenePayload {
 
 export async function renderStoryboardOnWorker(payload: {
   scenes: StoryboardScenePayload[];
-  aspectRatio: "16:9" | "9:16";
+  aspectRatio: "16:9" | "9:16" | "1:1";
   globalPrompt: string;
   transitionSec: number;
   includeAmbientAudio: boolean;
@@ -508,5 +508,58 @@ export async function renderStoryboardOnWorker(payload: {
     durationSec: res.headers.get("x-storyboard-duration-sec"),
     voiceoverApplied: res.headers.get("x-storyboard-voiceover") === "1",
     effectsCount: res.headers.get("x-storyboard-effects"),
+  };
+}
+
+export async function convertMediaOnWorker(payload: {
+  mode: "video_compress" | "audio_convert";
+  fileBase64: string;
+  fileExt: string;
+  quality?: "high" | "balanced" | "small";
+  resolution?: "original" | "1080p" | "720p" | "480p";
+  aspectRatio?: "original" | "16:9" | "9:16" | "1:1";
+  audioFormat?: "mp3" | "wav" | "m4a" | "ogg" | "aac" | "flac";
+  audioBitrate?: "96k" | "128k" | "192k" | "320k";
+}): Promise<{
+  buffer: ArrayBuffer;
+  contentType: string;
+  contentDisposition: string;
+  originalBytes: string | null;
+  outputBytes: string | null;
+}> {
+  let res: Response;
+  try {
+    res = await fetch(`${WORKER_URL}/media/convert`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-worker-secret": WORKER_SECRET,
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal: AbortSignal.timeout(260_000),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Connection failed";
+    if (/fetch failed|ECONNREFUSED|ECONNRESET/i.test(msg)) {
+      throw new Error(
+        `Cannot reach streaming worker at ${WORKER_URL}. Make sure the worker is running (cd worker && npm run dev).`
+      );
+    }
+    throw new Error(`Media worker error: ${msg}`);
+  }
+
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errJson.error || `Worker returned ${res.status}`);
+  }
+
+  return {
+    buffer: await res.arrayBuffer(),
+    contentType: res.headers.get("content-type") || "application/octet-stream",
+    contentDisposition:
+      res.headers.get("content-disposition") || 'attachment; filename="output.bin"',
+    originalBytes: res.headers.get("x-original-bytes"),
+    outputBytes: res.headers.get("x-output-bytes"),
   };
 }

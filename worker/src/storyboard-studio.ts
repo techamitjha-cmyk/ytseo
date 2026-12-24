@@ -31,7 +31,7 @@ export interface StoryboardSceneInput {
 
 export interface StoryboardRenderInput {
   scenes: StoryboardSceneInput[];
-  aspectRatio?: "16:9" | "9:16";
+  aspectRatio?: "16:9" | "9:16" | "1:1";
   globalPrompt?: string;
   transitionSec?: number;
   includeAmbientAudio?: boolean;
@@ -285,8 +285,14 @@ async function generateSceneTtsMp3(
 ): Promise<boolean> {
   const clean = text.trim();
   if (clean.length < 2) return false;
-  const isHindi = /[\u0900-\u097F]/.test(clean) || voice.startsWith("hi-");
-  const langCode = isHindi ? "hi" : "en";
+  const voicePrefix = voice.split("-")[0]?.toLowerCase() || "";
+  const supportedLangs = new Set(["hi", "en", "mr", "bn", "ta", "te", "gu", "pa", "kn", "ml", "ur"]);
+  const isHindiScript = /[\u0900-\u097F]/.test(clean);
+  const langCode = supportedLangs.has(voicePrefix)
+    ? voicePrefix
+    : isHindiScript
+    ? "hi"
+    : "en";
 
   // Priority 1: Free edge-tts neural voice (if installed on PATH)
   try {
@@ -397,9 +403,11 @@ export async function renderStoryboardVideo(
     throw new Error("Upload at least 1 storyboard image to create your video.");
   }
 
-  const isVertical = input.aspectRatio === "9:16";
-  const width = isVertical ? 720 : 1280;
-  const height = isVertical ? 1280 : 720;
+  const rawRatio = input.aspectRatio || "16:9";
+  const isVertical = rawRatio === "9:16";
+  const isSquare = rawRatio === "1:1";
+  const width = isSquare ? 720 : isVertical ? 720 : 1280;
+  const height = isSquare ? 720 : isVertical ? 1280 : 720;
   const fps = 24;
   const globalPrompt = (input.globalPrompt || "").trim();
   const transitionSec = rawScenes.length > 1
@@ -487,8 +495,8 @@ export async function renderStoryboardVideo(
 
       // Step 2: Camera motion + atmospheric animated overlay (rain / diya flicker / golden embers / night bokeh!)
       const clipPath = path.join(jobDir, `clip_${i}.mp4`);
-      const scaleUpW = isVertical ? 1080 : 1920;
-      const scaleUpH = isVertical ? 1920 : 1080;
+      const scaleUpW = isSquare ? 1080 : isVertical ? 1080 : 1920;
+      const scaleUpH = isSquare ? 1080 : isVertical ? 1920 : 1080;
 
       const grade =
         effect === "rain"
@@ -764,9 +772,10 @@ export async function renderStoryboardVideo(
     await runProcess(FFMPEG_BIN, finalArgs, 240_000);
 
     const buffer = await fs.readFile(finalPath);
+    const ratioTag = isSquare ? "1x1" : isVertical ? "9x16" : "16x9";
     return {
       buffer,
-      fileName: `storyboard-video-${isVertical ? "9x16" : "16x9"}-${Math.round(totalDuration)}s.mp4`,
+      fileName: `storyboard-video-${ratioTag}-${Math.round(totalDuration)}s.mp4`,
       mimeType: "video/mp4",
       durationSec: totalDuration,
       voiceoverApplied,

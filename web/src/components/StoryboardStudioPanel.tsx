@@ -14,7 +14,10 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Wand2,
 } from "lucide-react";
+import AiKeyBar, { callAiApi, useAiKeys } from "./AiKeyBar";
+import { REGIONAL_VOICES } from "@/lib/ai-constants";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -31,12 +34,38 @@ interface PanelItem {
 }
 
 export default function StoryboardStudioPanel() {
+  const { keys: aiKeys, updateKeys: updateAiKeys, clearKeys: clearAiKeys } = useAiKeys();
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiTopic, setAiTopic] = useState("");
+  const [aiLanguage, setAiLanguage] = useState("Hindi");
+  const [aiSceneCount, setAiSceneCount] = useState(6);
+  const [aiVisualStyle, setAiVisualStyle] = useState(
+    "Warm cinematic 3D Pixar-inspired storybook illustration, expressive lighting"
+  );
+  const [aiBusy, setAiBusy] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [characterBible, setCharacterBible] = useState("");
+  const [aiScenes, setAiScenes] = useState<
+    Array<{
+      sceneNumber?: number;
+      narration?: string;
+      imagePrompt?: string;
+      motionPrompt?: string;
+      effect?: PanelItem["effect"];
+      durationSec?: number;
+      generatedUrl?: string;
+    }>
+  >([]);
+
   const [panels, setPanels] = useState<PanelItem[]>([]);
   const [fullStory, setFullStory] = useState("");
   const [globalPrompt, setGlobalPrompt] = useState(
     "cinematic slow zoom in, smooth transitions"
   );
-  const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16">("16:9");
+  const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16" | "1:1">("16:9");
+  const [exportPreset, setExportPreset] = useState<
+    "yt_long" | "yt_shorts" | "ig_reels" | "ig_square"
+  >("yt_long");
   const [transitionSec, setTransitionSec] = useState(0.6);
   const [includeAmbientAudio, setIncludeAmbientAudio] = useState(true);
   const [enableFreeTts, setEnableFreeTts] = useState(true);
@@ -216,6 +245,121 @@ export default function StoryboardStudioPanel() {
     setPanels((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
   }
 
+  function applyExportPreset(
+    preset: "yt_long" | "yt_shorts" | "ig_reels" | "ig_square"
+  ) {
+    setExportPreset(preset);
+    if (preset === "yt_long") setAspectRatio("16:9");
+    else if (preset === "ig_square") setAspectRatio("1:1");
+    else setAspectRatio("9:16");
+  }
+
+  async function handleGenerateStory() {
+    if (!aiTopic.trim()) return;
+    setAiBusy("story");
+    setAiError(null);
+    try {
+      const res = await callAiApi<{ text: string }>(aiKeys, {
+        action: "text_to_story",
+        topic: aiTopic,
+        language: aiLanguage,
+        targetDurationSec: aiSceneCount * 8,
+      });
+      setFullStory(res.text);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Failed to generate story.");
+    } finally {
+      setAiBusy(null);
+    }
+  }
+
+  async function handleGenerateStoryboard() {
+    const src = fullStory.trim() || aiTopic.trim();
+    if (!src) return;
+    setAiBusy("board");
+    setAiError(null);
+    try {
+      const res = await callAiApi<{
+        storyboard?: {
+          characterBible?: string;
+          scenes?: typeof aiScenes;
+        };
+      }>(aiKeys, {
+        action: "storyboard_generate",
+        story: src,
+        sceneCount: aiSceneCount,
+        language: aiLanguage,
+        visualStyle: aiVisualStyle,
+      });
+      if (!res.storyboard?.scenes?.length) {
+        throw new Error("AI did not return scenes. Try again.");
+      }
+      setCharacterBible(res.storyboard.characterBible || "");
+      setAiScenes(res.storyboard.scenes);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Failed to generate storyboard.");
+    } finally {
+      setAiBusy(null);
+    }
+  }
+
+  async function generateImageForScene(sIdx: number) {
+    const sc = aiScenes[sIdx];
+    if (!sc?.imagePrompt) return;
+    setAiBusy(`img-${sIdx}`);
+    setAiError(null);
+    try {
+      const res = await callAiApi<{ imageBase64: string; mimeType: string }>(aiKeys, {
+        action: "image_generate",
+        prompt: sc.imagePrompt,
+        aspectRatio,
+        characterBible,
+      });
+      const dataUrl = `data:${res.mimeType};base64,${res.imageBase64}`;
+      setAiScenes((prev) =>
+        prev.map((item, i) => (i === sIdx ? { ...item, generatedUrl: dataUrl } : item))
+      );
+
+      // Convert base64 to File and add to storyboard panels directly!
+      const byteStr = atob(res.imageBase64);
+      const arr = new Uint8Array(byteStr.length);
+      for (let i = 0; i < byteStr.length; i++) arr[i] = byteStr.charCodeAt(i);
+      const blob = new Blob([arr], { type: res.mimeType || "image/png" });
+      const file = new File([blob], `ai-scene-${sIdx + 1}.png`, {
+        type: res.mimeType || "image/png",
+      });
+      const previewUrl = URL.createObjectURL(file);
+      panelUrlsRef.current.push(previewUrl);
+      const fx =
+        sc.effect === "rain" ||
+        sc.effect === "flicker" ||
+        sc.effect === "golden" ||
+        sc.effect === "night" ||
+        sc.effect === "clean"
+          ? sc.effect
+          : "auto";
+      setPanels((prev) => {
+        if (prev.length >= 15) return prev;
+        return [
+          ...prev,
+          {
+            id: `ai-${Date.now()}-${sIdx}`,
+            file,
+            previewUrl,
+            storyText: sc.narration || "",
+            prompt: sc.motionPrompt || "",
+            durationSec: Math.max(4, Math.min(30, Number(sc.durationSec) || 6)),
+            effect: fx,
+          },
+        ];
+      });
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Scene image failed.");
+    } finally {
+      setAiBusy(null);
+    }
+  }
+
   async function handleRender(e: React.FormEvent) {
     e.preventDefault();
     if (panels.length === 0) {
@@ -305,6 +449,148 @@ export default function StoryboardStudioPanel() {
 
   return (
     <div className="space-y-6">
+      {/* Optional AI Story-to-Storyboard Assistant */}
+      <div className="studio-card rounded-2xl border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-500/15 text-violet-500">
+              <Wand2 className="h-4 w-4" />
+            </span>
+            <div>
+              <p className="studio-text text-sm font-bold">
+                AI Text-to-Story, Storyboard &amp; Character Consistency Builder
+              </p>
+              <p className="studio-subtle text-[11px]">
+                Optional — uses your Gemini or OpenAI key to write stories, lock character descriptions &amp; create scene-by-scene images.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setAiOpen((v) => !v)}
+          >
+            {aiOpen ? "Hide AI Assistant" : "Open AI Story Builder"}
+          </Button>
+        </div>
+
+        {aiOpen && (
+          <div className="mt-4 space-y-4 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+            <AiKeyBar keys={aiKeys} onChange={updateAiKeys} onClear={clearAiKeys} compact />
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+              <div className="md:col-span-5">
+                <Input
+                  value={aiTopic}
+                  onChange={(e) => setAiTopic(e.target.value)}
+                  placeholder="Story topic (e.g., A poor boy who never gave up)"
+                  className="h-9 text-xs"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <select
+                  value={aiLanguage}
+                  onChange={(e) => setAiLanguage(e.target.value)}
+                  className="studio-input h-9 w-full rounded-lg border px-2 text-xs"
+                >
+                  {["Hindi", "English", "Hinglish", "Marathi", "Bengali", "Tamil", "Telugu", "Gujarati", "Punjabi", "Kannada", "Malayalam", "Urdu"].map((l) => (
+                    <option key={l}>{l}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-2">
+                <select
+                  value={aiSceneCount}
+                  onChange={(e) => setAiSceneCount(Number(e.target.value))}
+                  className="studio-input h-9 w-full rounded-lg border px-2 text-xs"
+                >
+                  {[4, 5, 6, 8, 10, 12].map((n) => (
+                    <option key={n} value={n}>{n} scenes</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex gap-2 md:col-span-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={aiBusy !== null || !aiTopic.trim()}
+                  onClick={() => void handleGenerateStory()}
+                  className="flex-1 bg-violet-600 text-xs text-white hover:bg-violet-500"
+                >
+                  {aiBusy === "story" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "1. Story"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={aiBusy !== null || (!aiTopic.trim() && !fullStory.trim())}
+                  onClick={() => void handleGenerateStoryboard()}
+                  className="flex-1 bg-red-600 text-xs text-white hover:bg-red-500"
+                >
+                  {aiBusy === "board" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "2. Scenes"}
+                </Button>
+              </div>
+            </div>
+            <Input
+              value={aiVisualStyle}
+              onChange={(e) => setAiVisualStyle(e.target.value)}
+              placeholder="Visual art style for consistent scenes"
+              className="h-8 text-xs"
+            />
+            {aiError && <div className="pill-err rounded-lg border p-2.5 text-xs">{aiError}</div>}
+
+            {characterBible && (
+              <div className="studio-subcard space-y-1 rounded-xl border p-3">
+                <Label className="text-[11px] font-bold text-violet-500">
+                  Locked Character Consistency Bible (auto-prepended to every scene image)
+                </Label>
+                <textarea
+                  rows={2}
+                  value={characterBible}
+                  onChange={(e) => setCharacterBible(e.target.value)}
+                  className="studio-input w-full rounded-lg border p-2 text-xs"
+                />
+              </div>
+            )}
+
+            {aiScenes.length > 0 && (
+              <div className="space-y-2">
+                {aiScenes.map((sc, sIdx) => (
+                  <div
+                    key={sIdx}
+                    className="studio-subcard flex flex-col justify-between gap-2 rounded-xl border p-3 sm:flex-row sm:items-center"
+                  >
+                    <div className="min-w-0 flex-1 text-xs">
+                      <p className="studio-text font-semibold">
+                        Scene {sc.sceneNumber || sIdx + 1}: {sc.narration}
+                      </p>
+                      <p className="studio-subtle mt-0.5 line-clamp-2 text-[11px]">
+                        Prompt: {sc.imagePrompt}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={sc.generatedUrl ? "outline" : "default"}
+                      disabled={aiBusy !== null}
+                      onClick={() => void generateImageForScene(sIdx)}
+                      className="shrink-0 text-xs"
+                    >
+                      {aiBusy === `img-${sIdx}` ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : sc.generatedUrl ? (
+                        "Added (Regenerate)"
+                      ) : (
+                        "Generate & Add Panel"
+                      )}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       <Card>
         <CardHeader className="pb-4">
           <CardTitle className="flex items-center gap-2">
@@ -377,15 +663,21 @@ export default function StoryboardStudioPanel() {
                 />
               </div>
               <div className="space-y-1.5 md:col-span-2">
-                <Label htmlFor="sb-ratio">Format</Label>
+                <Label htmlFor="sb-ratio">Export Preset</Label>
                 <select
                   id="sb-ratio"
-                  value={aspectRatio}
-                  onChange={(e) => setAspectRatio(e.target.value === "9:16" ? "9:16" : "16:9")}
-                  className="studio-input h-10 w-full rounded-xl border px-3 text-sm"
+                  value={exportPreset}
+                  onChange={(e) =>
+                    applyExportPreset(
+                      e.target.value as "yt_long" | "yt_shorts" | "ig_reels" | "ig_square"
+                    )
+                  }
+                  className="studio-input h-10 w-full rounded-xl border px-2 text-xs"
                 >
-                  <option value="16:9">16:9 Long</option>
-                  <option value="9:16">9:16 Short</option>
+                  <option value="yt_long">YouTube Video (16:9)</option>
+                  <option value="yt_shorts">YouTube Shorts (9:16)</option>
+                  <option value="ig_reels">Instagram Reels (9:16)</option>
+                  <option value="ig_square">Square Post (1:1)</option>
                 </select>
               </div>
               <div className="space-y-1.5 md:col-span-2">
@@ -430,7 +722,7 @@ export default function StoryboardStudioPanel() {
                     onChange={(e) => setEnableFreeTts(e.target.checked)}
                     className="h-3.5 w-3.5 accent-emerald-600"
                   />
-                  Free spoken voiceover (Hindi / English)
+                  Free spoken voiceover (Hindi, English &amp; regional)
                 </label>
                 {enableFreeTts && (
                   <select
@@ -438,10 +730,11 @@ export default function StoryboardStudioPanel() {
                     onChange={(e) => setTtsVoice(e.target.value)}
                     className="studio-input h-8 rounded-lg border px-2 text-xs"
                   >
-                    <option value="hi-IN-MadhurNeural">Hindi Male (Madhur)</option>
-                    <option value="hi-IN-SwaraNeural">Hindi Female (Swara)</option>
-                    <option value="en-IN-PrabhatNeural">English India Male</option>
-                    <option value="en-IN-NeerjaNeural">English India Female</option>
+                    {REGIONAL_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
                   </select>
                 )}
                 <label className="studio-muted flex cursor-pointer items-center gap-2">
@@ -649,6 +942,8 @@ export default function StoryboardStudioPanel() {
               className={`rounded-2xl border bg-black shadow-xl ${
                 aspectRatio === "9:16"
                   ? "aspect-[9/16] w-56 object-cover"
+                  : aspectRatio === "1:1"
+                  ? "aspect-square w-72 object-cover"
                   : "aspect-video w-full max-w-xl object-cover"
               }`}
             />
@@ -659,7 +954,7 @@ export default function StoryboardStudioPanel() {
                 className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-red-600/20 hover:bg-red-500"
               >
                 <Download className="h-4 w-4" />
-                Download MP4
+                Download MP4 ({exportPreset === "ig_reels" ? "Instagram Reels" : exportPreset === "yt_shorts" ? "YouTube Shorts" : aspectRatio})
               </a>
               <p className="studio-muted text-xs">
                 Ready to upload to YouTube or queue inside <strong>Live Stream</strong>.

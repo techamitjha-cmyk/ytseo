@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
     const form = await req.formData();
     const metaRaw = String(form.get("metadata") || "{}");
     const meta = JSON.parse(metaRaw) as {
-      aspectRatio?: "16:9" | "9:16";
+      aspectRatio?: "16:9" | "9:16" | "1:1";
       globalPrompt?: string;
       transitionSec?: number;
       includeAmbientAudio?: boolean;
@@ -107,9 +107,12 @@ export async function POST(req: NextRequest) {
       audioExt = path.extname(audioFile.name || "") || ".mp3";
     }
 
+    const rawRatio = meta.aspectRatio;
+    const aspectRatio: "16:9" | "9:16" | "1:1" =
+      rawRatio === "9:16" || rawRatio === "1:1" ? rawRatio : "16:9";
     const result = await renderStoryboardOnWorker({
       scenes,
-      aspectRatio: meta.aspectRatio === "9:16" ? "9:16" : "16:9",
+      aspectRatio,
       globalPrompt: String(meta.globalPrompt || "").slice(0, 400),
       transitionSec: Math.max(0.2, Math.min(1.2, Number(meta.transitionSec ?? 0.6))),
       includeAmbientAudio: meta.includeAmbientAudio !== false,

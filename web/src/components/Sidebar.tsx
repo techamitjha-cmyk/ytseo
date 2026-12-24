@@ -5,14 +5,17 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
   Film,
+  Grid3X3,
   LayoutDashboard,
   ListVideo,
   LogOut,
   Radio,
   Server,
   Shield,
+  Sparkles,
   UserCheck,
   UserCircle2,
+  Wrench,
   X,
 } from "lucide-react";
 import { ACTIVE_STATUSES, AssignablePage, SessionUser, StreamJob } from "./types";
@@ -107,32 +110,47 @@ export default function Sidebar({
   const liveCount = streams.filter((s) => s.status === "LIVE").length;
   const isAdmin = user.role === "ADMIN";
 
+  const canUseCreatorSuite =
+    isAdmin ||
+    user.allowedPages.includes("overview") ||
+    user.allowedPages.includes("analytics");
+
   const visibleUserItems = isAdmin
+    ? USER_NAV_ITEMS
+    : USER_NAV_ITEMS.filter((item) => user.allowedPages.includes(item.id));
+
+  const creatorSuiteItems = canUseCreatorSuite
     ? [
-        ...USER_NAV_ITEMS.slice(0, 3),
+        {
+          id: "ai-studio",
+          href: "/ai-studio",
+          label: "AI Studio",
+          description: "Social, text, image, voice, slides",
+          icon: Sparkles,
+        },
         {
           id: "storyboard",
           href: "/storyboard",
           label: "Storyboard Video",
-          description: "Images + story → MP4",
+          description: "16:9 / 9:16 / 1:1 · Shorts & Reels",
           icon: Film,
         },
-        ...USER_NAV_ITEMS.slice(3),
+        {
+          id: "tools",
+          href: "/tools",
+          label: "PDF, Media & Tools",
+          description: "Convert, BG remove, QR, code",
+          icon: Wrench,
+        },
+        {
+          id: "hub",
+          href: "/hub",
+          label: "All 20 Categories",
+          description: "400+ AI, calc & dev tools",
+          icon: Grid3X3,
+        },
       ]
-    : [
-        ...USER_NAV_ITEMS.filter((item) => user.allowedPages.includes(item.id)),
-        ...(user.allowedPages.includes("overview") || user.allowedPages.includes("analytics")
-          ? [
-              {
-                id: "storyboard",
-                href: "/storyboard",
-                label: "Storyboard Video",
-                description: "Images + story → MP4",
-                icon: Film,
-              },
-            ]
-          : []),
-      ];
+    : [];
 
   const renderNavLink = (item: {
     id: string;
@@ -174,6 +192,11 @@ export default function Sidebar({
             {liveCount}
           </span>
         )}
+        {item.id === "ai-studio" && (
+          <span className="rounded-full bg-gradient-to-r from-red-600 to-orange-500 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+            HOT
+          </span>
+        )}
         {item.id === "broadcasts" && streams.length > 0 && (
           <span className="studio-subcard studio-muted rounded-full border px-2 py-0.5 text-[11px]">
             {streams.length}
@@ -195,7 +218,7 @@ export default function Sidebar({
             <h1 className="studio-text text-base font-bold tracking-tight">
               YT Stream Studio
             </h1>
-            <p className="studio-muted text-[11px]">RTMP Live Control</p>
+            <p className="studio-muted text-[11px]">AI, Media &amp; YouTube Suite</p>
           </div>
         </Link>
         <button
@@ -211,9 +234,19 @@ export default function Sidebar({
       {/* Navigation List */}
       <div className="flex-1 overflow-y-auto px-3 py-5">
         <p className="studio-subtle mb-2.5 px-3 text-[11px] font-semibold uppercase tracking-wider">
-          Studio Menu
+          YouTube Studio
         </p>
         <nav className="space-y-1.5">{visibleUserItems.map(renderNavLink)}</nav>
+
+        {creatorSuiteItems.length > 0 && (
+          <div className="mt-6">
+            <p className="studio-subtle mb-2.5 flex items-center gap-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider">
+              <Sparkles className="h-3 w-3 text-red-500" />
+              AI &amp; Tools Suite
+            </p>
+            <nav className="space-y-1.5">{creatorSuiteItems.map(renderNavLink)}</nav>
+          </div>
+        )}
 
         {isAdmin && (
           <div className="mt-7">

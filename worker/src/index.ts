@@ -6,6 +6,7 @@ import {
   scanYoutubeChannel,
 } from "./analytics";
 import { renderStoryboardVideo } from "./storyboard-studio";
+import { convertMediaFile } from "./media-tools";
 import { clipYoutubeShort, detectBestShortSegments } from "./shorts-clipper";
 import {
   analyzeVideoTranscript,
@@ -41,7 +42,11 @@ const app = express();
 const defaultJson = express.json();
 const largeAudioJson = express.json({ limit: "80mb" });
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path === "/audio-studio/mix" || req.path === "/storyboard/render") {
+  if (
+    req.path === "/audio-studio/mix" ||
+    req.path === "/storyboard/render" ||
+    req.path === "/media/convert"
+  ) {
     largeAudioJson(req, res, next);
     return;
   }
@@ -358,9 +363,12 @@ app.post("/audio-studio/acestep", requireAuth, async (req: Request, res: Respons
 
 app.post("/storyboard/render", requireAuth, async (req: Request, res: Response) => {
   try {
+    const rawAspect = String(req.body?.aspectRatio || "16:9");
+    const aspectRatio =
+      rawAspect === "9:16" || rawAspect === "1:1" ? rawAspect : "16:9";
     const result = await renderStoryboardVideo({
       scenes: Array.isArray(req.body?.scenes) ? req.body.scenes : [],
-      aspectRatio: req.body?.aspectRatio === "9:16" ? "9:16" : "16:9",
+      aspectRatio,
       globalPrompt:
         typeof req.body?.globalPrompt === "string" ? req.body.globalPrompt : "",
       transitionSec:
@@ -381,6 +389,57 @@ app.post("/storyboard/render", requireAuth, async (req: Request, res: Response) 
     res.send(result.buffer);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to render storyboard video";
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post("/media/convert", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const mode =
+      req.body?.mode === "audio_convert" ? "audio_convert" : "video_compress";
+    const result = await convertMediaFile({
+      mode,
+      fileBase64: String(req.body?.fileBase64 || ""),
+      fileExt: String(req.body?.fileExt || ""),
+      quality:
+        req.body?.quality === "high" || req.body?.quality === "small"
+          ? req.body.quality
+          : "balanced",
+      resolution:
+        req.body?.resolution === "original" ||
+        req.body?.resolution === "1080p" ||
+        req.body?.resolution === "480p"
+          ? req.body.resolution
+          : "720p",
+      aspectRatio:
+        req.body?.aspectRatio === "16:9" ||
+        req.body?.aspectRatio === "9:16" ||
+        req.body?.aspectRatio === "1:1"
+          ? req.body.aspectRatio
+          : "original",
+      audioFormat:
+        req.body?.audioFormat === "wav" ||
+        req.body?.audioFormat === "m4a" ||
+        req.body?.audioFormat === "ogg" ||
+        req.body?.audioFormat === "aac" ||
+        req.body?.audioFormat === "flac"
+          ? req.body.audioFormat
+          : "mp3",
+      audioBitrate:
+        req.body?.audioBitrate === "96k" ||
+        req.body?.audioBitrate === "192k" ||
+        req.body?.audioBitrate === "320k"
+          ? req.body.audioBitrate
+          : "128k",
+    });
+
+    res.setHeader("Content-Type", result.mimeType);
+    res.setHeader("Content-Disposition", `attachment; filename="${result.fileName}"`);
+    res.setHeader("X-Original-Bytes", String(result.originalBytes));
+    res.setHeader("X-Output-Bytes", String(result.outputBytes));
+    res.send(result.buffer);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Media conversion failed";
     res.status(400).json({ error: message });
   }
 });
